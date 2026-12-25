@@ -146,3 +146,14 @@ Account moderation:
   `deleted_owner_hash` written when the account was deleted.
 - `pnpm purge:owner <userId|ownerHash> [--yes]` marks all of that owner's links
   `pending_delete` for the reconciler to remove. Dry run without `--yes`.
+
+Campaign check (read-only against production):
+
+- `pnpm --silent campaign:check` compares every live link with the last saved
+  check and prints a JSON report: new links, click movement and which domains or
+  owners crossed a threshold, with commands to run. It never repeats full
+  destination URLs, since a campaign's often hold personal data.
+- `pnpm campaign:check --commit [DOMAIN...]` saves that check as the new
+  baseline. Run it once the alert has gone out, naming any other domains you
+  reported because they looked suspicious. State lives in
+  `~/.local/state/uwu-land-spam-check/state.json` (`--state PATH` to change it).

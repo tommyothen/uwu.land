@@ -17,6 +17,7 @@
     "banned": "node scripts/banned.mjs list",
     "ban:seed-urlhaus": "node scripts/seed-feed.mjs urlhaus",
     "abuse:top": "node scripts/abuse-top.mjs",
+    "campaign:check": "node scripts/campaign-check.mjs",
     "dsar": "node scripts/dsar.mjs",
     "purge:domain": "node scripts/purge-domain.mjs",
     "purge:owner": "node scripts/purge-owner.mjs",

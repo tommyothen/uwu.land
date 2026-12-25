@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { getDomain } from "tldts";
 
 // Rows read per D1 query. URLs are capped at 2048 characters on input, so even
-// a page of worst-case percent-encoded URLs stays well inside D1_MAX_BUFFER.
+// a page of worst-case percent-encoded URLs stays well inside WRANGLER_MAX_BUFFER.
 const PAGE_SIZE = 200;
-const D1_MAX_BUFFER = 16 * 1024 * 1024;
+const WRANGLER_MAX_BUFFER = 16 * 1024 * 1024;
 // Keeps each UPDATE well under D1's 100 KB statement limit.
 const MAX_STATEMENT_LENGTH = 90_000;
 // Hostnames per sweep query; at most a few KB of instr() clauses.
@@ -101,25 +101,32 @@ function sqlLiteral(value) {
 	return value.replaceAll("'", "''");
 }
 
-function d1Rows(sql) {
-	const result = spawnSync(
-		"pnpm",
-		["exec", "wrangler", "d1", "execute", "uwu-land", "--remote", "--json", "--command", sql],
-		{ encoding: "utf8", maxBuffer: D1_MAX_BUFFER, shell: process.platform === "win32" }
-	);
+/** Runs one D1 statement against production and returns its rows. */
+export function d1Rows(sql) {
+	const output = captureWrangler(["d1", "execute", "uwu-land", "--remote", "--json", "--command", sql]);
+	try {
+		const payload = JSON.parse(output);
+		if (!Array.isArray(payload)) throw new Error("expected an array");
+		return payload.flatMap((entry) => (Array.isArray(entry.results) ? entry.results : []));
+	} catch (error) {
+		throw new Error(`Wrangler returned invalid D1 JSON: ${error.message}`);
+	}
+}
+
+/** Runs Wrangler and returns its stdout, exiting with its error if it fails. */
+export function captureWrangler(args) {
+	const result = spawnSync("pnpm", ["exec", "wrangler", ...args], {
+		encoding: "utf8",
+		maxBuffer: WRANGLER_MAX_BUFFER,
+		shell: process.platform === "win32"
+	});
 	if (result.error !== undefined) throw result.error;
 	if (result.status !== 0) {
 		// With --json, Wrangler reports API errors on stdout.
 		process.stderr.write(result.stderr || result.stdout);
 		process.exit(result.status ?? 1);
 	}
-	try {
-		const payload = JSON.parse(result.stdout);
-		if (!Array.isArray(payload)) throw new Error("expected an array");
-		return payload.flatMap((entry) => (Array.isArray(entry.results) ? entry.results : []));
-	} catch (error) {
-		throw new Error(`Wrangler returned invalid D1 JSON: ${error.message}`);
-	}
+	return result.stdout;
 }
 
 function runWrangler(args) {
