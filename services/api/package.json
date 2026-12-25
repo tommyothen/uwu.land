@@ -24,7 +24,7 @@
     "unsuspend": "node scripts/suspend.mjs unsuspend"
   },
   "dependencies": {
-    "@clerk/backend": "^3.11.2",
+    "@clerk/backend": "^3.41.0",
     "@uwu/db": "workspace:*",
     "@uwu/shared": "workspace:*",
     "drizzle-orm": "^0.45.2",
