@@ -7,11 +7,7 @@ import { syncBannedDomains } from "../src/ban-sync";
 import { reconcilePendingLinks } from "../src/link-reconciliation";
 import type { Env } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
-
-async function clearKv(namespace: KVNamespace): Promise<void> {
-	const list = await namespace.list();
-	await Promise.all(list.keys.map((key) => namespace.delete(key.name)));
-}
+import { clearKv } from "./helpers/kv";
 
 async function seedBans(count: number): Promise<void> {
 	for (let index = 0; index < count; index++) {

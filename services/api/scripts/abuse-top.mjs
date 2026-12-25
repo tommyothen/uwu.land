@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { d1Rows } from "./wrangler.mjs";
 
 const { days, by } = parseArgs(process.argv.slice(2));
 if (by === "owner") {
@@ -85,24 +85,4 @@ function parseArgs(args) {
 		}
 	}
 	return options;
-}
-
-function d1Rows(sql) {
-	const result = spawnSync(
-		"pnpm",
-		["exec", "wrangler", "d1", "execute", "uwu-land", "--remote", "--json", "--command", sql],
-		{ encoding: "utf8", shell: process.platform === "win32" }
-	);
-	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0) {
-		process.stderr.write(result.stderr);
-		process.exit(result.status ?? 1);
-	}
-	try {
-		const payload = JSON.parse(result.stdout);
-		if (!Array.isArray(payload)) throw new Error("expected an array");
-		return payload.flatMap((entry) => (Array.isArray(entry.results) ? entry.results : []));
-	} catch (error) {
-		throw new Error(`Wrangler returned invalid D1 JSON: ${error.message}`);
-	}
 }

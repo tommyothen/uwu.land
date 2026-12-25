@@ -16,6 +16,10 @@ const ERROR_COPY: Partial<Record<ClientApiError["code"], string>> = {
 	not_found: "We couldn't find that."
 };
 
+/** Shown when Clerk has no token to send, so no request was made. */
+export const SESSION_EXPIRED =
+	"Your session expired. Refresh and sign in again.";
+
 const FALLBACK = "Something went wrong. Please try again.";
 
 /** Map an unknown thrown value to user-facing copy, keyed on ErrorCode. */

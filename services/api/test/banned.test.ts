@@ -1,11 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { isBannedHostname, isBannedPath } from "../src/banned";
-
-async function clearKv(namespace: KVNamespace): Promise<void> {
-	const list = await namespace.list();
-	await Promise.all(list.keys.map((key) => namespace.delete(key.name)));
-}
+import { clearKv } from "./helpers/kv";
 
 describe("isBannedHostname", () => {
 	beforeEach(async () => {

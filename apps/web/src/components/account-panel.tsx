@@ -25,7 +25,7 @@ import {
 	createBillingPortal,
 	getMe
 } from "@/lib/api";
-import { friendlyError } from "@/lib/errors";
+import { friendlyError, SESSION_EXPIRED } from "@/lib/errors";
 
 const ROWS = [
 	{
@@ -492,7 +492,7 @@ export function AccountPanel() {
 			const token = await getToken();
 			if (token === null) {
 				if (!cancelled) {
-					setError("Your session expired. Refresh and sign in again.");
+					setError(SESSION_EXPIRED);
 				}
 				return;
 			}
@@ -566,7 +566,7 @@ export function AccountPanel() {
 		try {
 			const token = await getToken();
 			if (token === null) {
-				setBillingError("Your session expired. Refresh and sign in again.");
+				setBillingError(SESSION_EXPIRED);
 				return;
 			}
 			const response = await action(token);

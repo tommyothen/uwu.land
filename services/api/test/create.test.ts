@@ -11,21 +11,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { recordBannedAttempt } from "../src/abuse";
 import { hashKey } from "../src/keys";
 import type { Env } from "../src/worker";
-import worker, { createWorker } from "../src/worker";
+import { createWorker } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
-
-type TestFetch = (
-	request: Request,
-	env: Env,
-	ctx: ExecutionContext
-) => Promise<Response>;
-
-const workerFetch = worker.fetch as TestFetch;
-
-async function clearKv(namespace: KVNamespace): Promise<void> {
-	const list = await namespace.list();
-	await Promise.all(list.keys.map((key) => namespace.delete(key.name)));
-}
+import { clearKv } from "./helpers/kv";
+import { type TestFetch, workerFetch } from "./helpers/worker";
 
 /**
  * Object bodies get a Turnstile token so anonymous creates use the homepage

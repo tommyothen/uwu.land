@@ -6,13 +6,14 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { deleteKey, listKeys } from "@/lib/api";
-import { friendlyError } from "@/lib/errors";
+import { friendlyError, SESSION_EXPIRED } from "@/lib/errors";
 
 export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 	const { isLoaded, isSignedIn, getToken } = useAuth();
 	const [keys, setKeys] = useState<ApiKeySummary[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [confirming, setConfirming] = useState<string | null>(null);
+	const [revoking, setRevoking] = useState(false);
 	const seenPrepend = useRef<ApiKeySummary | undefined>(undefined);
 
 	useEffect(() => {
@@ -29,7 +30,7 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 			const token = await getToken();
 			if (token === null) {
 				if (!cancelled) {
-					setError("Your session expired. Refresh and sign in again.");
+					setError(SESSION_EXPIRED);
 				}
 				return;
 			}
@@ -60,19 +61,24 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 		}
 	}, [prepend]);
 
+	// The row stays until the API confirms, so a key never looks revoked while it
+	// still works.
 	async function confirmRevoke(id: string) {
-		setConfirming(null);
-		const previous = keys;
-		setKeys((current) => current?.filter((k) => k.id !== id) ?? null);
+		setRevoking(true);
+		setError(null);
 		try {
 			const token = await getToken();
 			if (token === null) {
+				setError(SESSION_EXPIRED);
 				return;
 			}
 			await deleteKey(id, token);
+			setKeys((current) => current?.filter((k) => k.id !== id) ?? null);
 		} catch (err) {
-			setKeys(previous);
 			setError(friendlyError(err));
+		} finally {
+			setConfirming(null);
+			setRevoking(false);
 		}
 	}
 
@@ -132,14 +138,16 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 									<Button
 										type="button"
 										onClick={() => confirmRevoke(key.id)}
+										disabled={revoking}
 										variant="destructive"
 										className="rounded-md px-2.5 py-1 text-xs font-medium"
 									>
-										Confirm
+										{revoking ? "Revoking…" : "Confirm"}
 									</Button>
 									<Button
 										type="button"
 										onClick={() => setConfirming(null)}
+										disabled={revoking}
 										variant="ghost"
 										className="text-xs text-muted-foreground transition hover:text-foreground"
 									>
@@ -150,6 +158,7 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 								<Button
 									type="button"
 									onClick={() => setConfirming(key.id)}
+									disabled={revoking}
 									variant="ghost"
 									className="text-xs text-muted-foreground transition hover:text-destructive"
 								>

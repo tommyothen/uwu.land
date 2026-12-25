@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { getDomain } from "tldts";
+import { d1Rows, runWrangler } from "./wrangler.mjs";
 
 // Rows read per D1 query. URLs are capped at 2048 characters on input, so even
-// a page of worst-case percent-encoded URLs stays well inside D1_MAX_BUFFER.
+// a page of worst-case percent-encoded URLs stays well inside
+// wrangler.mjs's MAX_BUFFER.
 const PAGE_SIZE = 200;
-const D1_MAX_BUFFER = 16 * 1024 * 1024;
 // Keeps each UPDATE well under D1's 100 KB statement limit.
 const MAX_STATEMENT_LENGTH = 90_000;
 // Hostnames per sweep query; at most a few KB of instr() clauses.
@@ -99,34 +99,4 @@ function urlIsUnderDomain(url, domain) {
 
 function sqlLiteral(value) {
 	return value.replaceAll("'", "''");
-}
-
-function d1Rows(sql) {
-	const result = spawnSync(
-		"pnpm",
-		["exec", "wrangler", "d1", "execute", "uwu-land", "--remote", "--json", "--command", sql],
-		{ encoding: "utf8", maxBuffer: D1_MAX_BUFFER, shell: process.platform === "win32" }
-	);
-	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0) {
-		// With --json, Wrangler reports API errors on stdout.
-		process.stderr.write(result.stderr || result.stdout);
-		process.exit(result.status ?? 1);
-	}
-	try {
-		const payload = JSON.parse(result.stdout);
-		if (!Array.isArray(payload)) throw new Error("expected an array");
-		return payload.flatMap((entry) => (Array.isArray(entry.results) ? entry.results : []));
-	} catch (error) {
-		throw new Error(`Wrangler returned invalid D1 JSON: ${error.message}`);
-	}
-}
-
-function runWrangler(args) {
-	const result = spawnSync("pnpm", ["exec", "wrangler", ...args], {
-		stdio: "inherit",
-		shell: process.platform === "win32"
-	});
-	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0) process.exit(result.status ?? 1);
 }

@@ -5,21 +5,9 @@ import {
 } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/worker";
-import worker from "../src/worker";
 import { resetD1 } from "./helpers/d1";
-
-type TestFetch = (
-	request: Request,
-	env: Env,
-	ctx: ExecutionContext
-) => Promise<Response>;
-
-const workerFetch = worker.fetch as TestFetch;
-
-async function clearKv(namespace: KVNamespace): Promise<void> {
-	const list = await namespace.list();
-	await Promise.all(list.keys.map((key) => namespace.delete(key.name)));
-}
+import { clearKv } from "./helpers/kv";
+import { workerFetch } from "./helpers/worker";
 
 describe("redirects", () => {
 	beforeEach(async () => {

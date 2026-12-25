@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { d1Changes } from "./wrangler.mjs";
 
 // Suspends or unsuspends one account by Clerk user id. A suspended account can
 // still sign in, list and delete its links, but every create is refused (see
@@ -32,23 +32,3 @@ if (changes === 0) {
 	process.exit(1);
 }
 console.log(`${action === "suspend" ? "Suspended" : "Unsuspended"} ${userId}.`);
-
-function d1Changes(command) {
-	const result = spawnSync(
-		"pnpm",
-		["exec", "wrangler", "d1", "execute", "uwu-land", "--remote", "--json", "--command", command],
-		{ encoding: "utf8", shell: process.platform === "win32" }
-	);
-	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0) {
-		process.stderr.write(result.stderr);
-		process.exit(result.status ?? 1);
-	}
-	try {
-		const payload = JSON.parse(result.stdout);
-		if (!Array.isArray(payload)) throw new Error("expected an array");
-		return payload.reduce((total, entry) => total + Number(entry?.meta?.changes ?? 0), 0);
-	} catch (error) {
-		throw new Error(`Wrangler returned invalid D1 JSON: ${error.message}`);
-	}
-}
