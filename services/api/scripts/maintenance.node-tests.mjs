@@ -21,6 +21,8 @@ for (const [script, args] of [
 	["suspend.mjs", ["suspend"]],
 	["suspend.mjs", ["suspend", "not-a-clerk-id"]],
 	["suspend.mjs", ["delete", "user_abc"]],
+	["campaign-check.mjs", ["evil.example"]],
+	["campaign-check.mjs", ["--state"]],
 	["seed-feed.mjs", []],
 	["seed-feed.mjs", ["not-a-feed"]],
 	["seed-feed.mjs", ["urlhaus", "--file"]],
