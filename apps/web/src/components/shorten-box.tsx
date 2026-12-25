@@ -7,7 +7,7 @@ import { AddressLabel } from "@/components/postal/address-label";
 import { RubberStamp } from "@/components/postal/rubber-stamp";
 import { createLink, UwuApiError } from "@/lib/api";
 import { getGsap, loadGsap, prefersReducedMotion } from "@/lib/motion";
-import { getQrStamp, loadQrStamp } from "@/lib/qr-stamp-loader";
+import { getQrStamp, loadQrStamp, type QrStamp } from "@/lib/qr-stamp-loader";
 import { useClerkAuth } from "@/lib/session";
 import { useTurnstile } from "@/lib/turnstile";
 
@@ -38,6 +38,19 @@ type Phase =
 	| "arriving"
 	| "success"
 	| "error";
+
+/**
+ * The lazy QR component, never the link it draws: whenever it arrives it renders
+ * the link on screen at that moment, so a late load can't show an older QR.
+ */
+type QrState =
+	| { status: "loading" }
+	| { status: "failed" }
+	| { status: "ready"; Stamp: QrStamp };
+
+function toQrState(stamp: QrStamp | null, missing: "loading" | "failed"): QrState {
+	return stamp ? { status: "ready", Stamp: stamp } : { status: missing };
+}
 
 interface PostalError {
 	stamp: string;
@@ -103,6 +116,7 @@ export function ShortenBox() {
 	const [countdown, setCountdown] = useState<number | null>(null);
 	const [announce, setAnnounce] = useState("");
 	const [savedToAccount, setSavedToAccount] = useState(false);
+	const [qr, setQr] = useState(() => toQrState(getQrStamp(), "loading"));
 
 	// Null on the anonymous landing page, where no Clerk provider is mounted. The
 	// root only omits the provider when the server saw no session, so a signed-in
@@ -145,6 +159,14 @@ export function ShortenBox() {
 		ctxRef.current = gsap.context(() => {}, scope);
 	}
 
+	/** Loads the QR stamp in the background, retrying if the last attempt failed. */
+	function requestQrStamp() {
+		setQr((current) => (current.status === "failed" ? { status: "loading" } : current));
+		void loadQrStamp().then((stamp) => {
+			if (mounted.current) setQr(toQrState(stamp, "failed"));
+		});
+	}
+
 	// gsap and the QR stamp are fetched on the first touch of the input, never on
 	// mount: a visitor who only reads the page downloads neither, and one who
 	// asked for reduced motion skips gsap. Anyone who submits before gsap lands
@@ -152,7 +174,7 @@ export function ShortenBox() {
 	function warmUp() {
 		if (warmed.current) return;
 		warmed.current = true;
-		void loadQrStamp();
+		requestQrStamp();
 		const ready = getGsap();
 		if (ready) {
 			attachGsap(ready);
@@ -307,6 +329,7 @@ export function ShortenBox() {
 		// fall through the same immediate path reduced-motion senders take.
 		const motion = !prefersReducedMotion() && gsapRef.current !== null;
 		setPhase("departing");
+		requestQrStamp();
 
 		// Signed-in senders file the link under their account. A missing token
 		// (unexpected) falls back to an anonymous create with no Turnstile token,
@@ -330,9 +353,7 @@ export function ShortenBox() {
 					);
 
 		request
-			.then(async (created) => {
-				// Resolves null if the chunk fails, and the link shows without its QR.
-				if (getQrStamp() === null) await loadQrStamp();
+			.then((created) => {
 				apiResult.current = { ok: true, link: created };
 				tryProceed(motion);
 			})
@@ -384,7 +405,6 @@ export function ShortenBox() {
 
 	const showResult = (phase === "arriving" || phase === "success") && link !== null;
 	const showForm = !showResult;
-	const QrStamp = getQrStamp();
 	const disabled = phase === "departing" || phase === "awaiting";
 
 	// A couple of quiet postal notes for the curious (spec §9 easter eggs):
@@ -495,8 +515,15 @@ export function ShortenBox() {
 				<div className="result-stack">
 					<div className="result-card text-left">
 						<div className="result-columns">
-							{QrStamp && (
-								<QrStamp url={link.short_url} slug={link.slug} onAnnounce={setAnnounce} />
+							{/* Holds the stamp's space so Copy doesn't move when it arrives. */}
+							{qr.status === "loading" && (
+								<div className="qr-stamp invisible" aria-hidden="true">
+									<div className="qr-stamp-frame aspect-square" />
+									<div className="h-11" />
+								</div>
+							)}
+							{qr.status === "ready" && (
+								<qr.Stamp url={link.short_url} slug={link.slug} onAnnounce={setAnnounce} />
 							)}
 							<div className="result-receipt">
 								<div className="result-address min-w-0">
