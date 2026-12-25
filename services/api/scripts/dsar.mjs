@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { d1Rows } from "./wrangler.mjs";
 
 // Answers a GDPR subject access request for one email address: looks the
 // person up in Clerk, pulls every row we hold in D1, optionally pulls billing
@@ -129,26 +129,6 @@ async function findClerkUser(email, clerkKey) {
 		process.exit(1);
 	}
 	return users[0];
-}
-
-function d1Rows(sql) {
-	const result = spawnSync(
-		"pnpm",
-		["exec", "wrangler", "d1", "execute", "uwu-land", "--remote", "--json", "--command", sql],
-		{ encoding: "utf8", shell: process.platform === "win32" }
-	);
-	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0) {
-		process.stderr.write(result.stderr);
-		process.exit(result.status ?? 1);
-	}
-	try {
-		return JSON.parse(result.stdout)[0].results;
-	} catch {
-		console.error("Could not parse the wrangler response:");
-		process.stderr.write(result.stdout);
-		process.exit(1);
-	}
 }
 
 async function fetchStripe(path, stripeKey) {

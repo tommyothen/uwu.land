@@ -1,8 +1,16 @@
-import { Link } from "react-router";
+import { data, Link } from "react-router";
 import { AirmailStripe } from "@/components/postal/airmail-stripe";
 import { CloudField } from "@/components/postal/cloud-field";
 import { ReturnAddress } from "@/components/postal/return-address";
 import { RubberStamp } from "@/components/postal/rubber-stamp";
+
+/**
+ * A matched route answers 200 unless its loader says otherwise. Returned, not
+ * thrown, so this page renders instead of the root error boundary.
+ */
+export function loader() {
+	return data(null, { status: 404 });
+}
 
 /**
  * The dead letter office (spec §8): same envelope frame, a red RETURN TO SENDER

@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { deleteLink, listLinks } from "@/lib/api";
-import { friendlyError } from "@/lib/errors";
+import { friendlyError, SESSION_EXPIRED } from "@/lib/errors";
 
 export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 	const { isLoaded, isSignedIn, getToken } = useAuth();
@@ -17,6 +17,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [confirming, setConfirming] = useState<string | null>(null);
+	const [deleting, setDeleting] = useState(false);
 	const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
 	const seenPrepend = useRef<LinkSummary | undefined>(undefined);
 
@@ -34,7 +35,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 			const token = await getToken();
 			if (token === null) {
 				if (!cancelled) {
-					setError("Your session expired. Refresh and sign in again.");
+					setError(SESSION_EXPIRED);
 				}
 				return;
 			}
@@ -87,19 +88,23 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 		}
 	}, [cursor, busy, getToken]);
 
+	// The row stays until the API confirms, so a live link never looks deleted.
 	async function confirmDelete(slug: string) {
-		setConfirming(null);
-		const previous = links;
-		setLinks((current) => current?.filter((l) => l.slug !== slug) ?? null);
+		setDeleting(true);
+		setError(null);
 		try {
 			const token = await getToken();
 			if (token === null) {
+				setError(SESSION_EXPIRED);
 				return;
 			}
 			await deleteLink(slug, token);
+			setLinks((current) => current?.filter((l) => l.slug !== slug) ?? null);
 		} catch (err) {
-			setLinks(previous);
 			setError(friendlyError(err));
+		} finally {
+			setConfirming(null);
+			setDeleting(false);
 		}
 	}
 
@@ -191,14 +196,16 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 									<Button
 										type="button"
 										onClick={() => confirmDelete(link.slug)}
+										disabled={deleting}
 										variant="destructive"
 										className="rounded-md px-2.5 py-1 text-xs font-medium"
 									>
-										Confirm
+										{deleting ? "Deleting…" : "Confirm"}
 									</Button>
 									<Button
 										type="button"
 										onClick={() => setConfirming(null)}
+										disabled={deleting}
 										variant="ghost"
 										className="text-xs text-muted-foreground transition hover:text-foreground"
 									>
@@ -209,6 +216,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 								<Button
 									type="button"
 									onClick={() => setConfirming(link.slug)}
+									disabled={deleting}
 									variant="ghost"
 									className="text-xs text-muted-foreground transition hover:text-destructive"
 								>
@@ -225,7 +233,8 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 						type="button"
 						onClick={loadMore}
 						disabled={busy}
-						className="rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground transition hover:bg-secondary disabled:opacity-60"
+						variant="outline"
+						className="rounded-lg px-4 py-2 text-sm font-medium transition"
 					>
 						{busy ? "Loading…" : "Load more"}
 					</Button>

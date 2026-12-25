@@ -78,15 +78,18 @@ function runWithStub(script, args, rows = []) {
 	try {
 		writeFileSync(
 			join(directory, "pnpm"),
-			'#!/bin/sh\ncase "$*" in *--json*) printf "%s" "$STUB_D1_JSON" ;; *) echo "$@" ;; esac\n',
+			'#!/bin/sh\ncase "$*" in *--json*) cat "$STUB_D1_JSON" ;; *) echo "$@" ;; esac\n',
 			{ mode: 0o755 }
 		);
+		// A file, because one environment variable can't hold a large result.
+		const d1Json = join(directory, "d1.json");
+		writeFileSync(d1Json, JSON.stringify([{ results: rows }]));
 		return spawnSync(process.execPath, [scriptsDirectory + script, ...args], {
 			encoding: "utf8",
 			env: {
 				...process.env,
 				PATH: `${directory}:${process.env.PATH}`,
-				STUB_D1_JSON: JSON.stringify([{ results: rows }])
+				STUB_D1_JSON: d1Json
 			}
 		});
 	} finally {
@@ -95,6 +98,21 @@ function runWithStub(script, args, rows = []) {
 }
 
 const stubOptions = { skip: process.platform === "win32" };
+
+// Node stops a captured child at 1 MiB of output unless told otherwise. Every
+// script reads D1 through wrangler.mjs, so this covers dsar.mjs as well.
+test("abuse-top.mjs reads a D1 result larger than 1 MiB", stubOptions, () => {
+	const rows = Array.from({ length: 20_000 }, (_, index) => ({
+		url: `https://busy.example/${"x".repeat(60)}/${index}`,
+		source: "web-anon",
+		createdAt: 1_760_000_000
+	}));
+	assert.ok(JSON.stringify(rows).length > 2 * 1024 * 1024);
+
+	const result = runWithStub("abuse-top.mjs", [], rows);
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /busy\.example.*20000/);
+});
 
 // wrangler 4 returns plain strings from `kv bulk get`; reading `.value` off
 // them made every ban look unset, so --manual and --auto both listed nothing.

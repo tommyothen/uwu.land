@@ -2,11 +2,11 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deleteKey, listKeys } from "@/lib/api";
+import { deleteKey, listKeys, UwuApiError } from "@/lib/api";
 import { KeyList } from "./key-list";
 
 const { mockGetToken } = vi.hoisted(() => ({
-	mockGetToken: vi.fn(async () => "tok")
+	mockGetToken: vi.fn<() => Promise<string | null>>(async () => "tok")
 }));
 
 vi.mock("@clerk/react-router", () => ({
@@ -62,6 +62,41 @@ describe("KeyList", () => {
 		await waitFor(() =>
 			expect(screen.queryByText("hayasaka bot")).not.toBeInTheDocument()
 		);
+	});
+
+	it("keeps the key and says why when the session has expired", async () => {
+		listKeysMock.mockResolvedValueOnce({ keys: [keyRow] });
+		const user = userEvent.setup();
+		render(<KeyList />);
+
+		await user.click(await screen.findByRole("button", { name: /revoke/i }));
+		mockGetToken.mockResolvedValueOnce(null);
+		await user.click(screen.getByRole("button", { name: /confirm/i }));
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(/session expired/i);
+		expect(screen.getByText("hayasaka bot")).toBeInTheDocument();
+		expect(deleteKeyMock).not.toHaveBeenCalled();
+	});
+
+	it("only drops the key once the API confirms, and keeps it on an error", async () => {
+		listKeysMock.mockResolvedValueOnce({ keys: [keyRow] });
+		let rejectDelete: ((error: UwuApiError) => void) | undefined;
+		deleteKeyMock.mockReturnValueOnce(
+			new Promise((_resolve, reject) => {
+				rejectDelete = reject;
+			})
+		);
+		const user = userEvent.setup();
+		render(<KeyList />);
+
+		await user.click(await screen.findByRole("button", { name: /revoke/i }));
+		await user.click(screen.getByRole("button", { name: /confirm/i }));
+		expect(screen.getByText("hayasaka bot")).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: /revoking/i })).toBeDisabled();
+
+		rejectDelete?.(new UwuApiError({ status: 401, code: "unauthorized", message: "No." }));
+		expect(await screen.findByRole("alert")).toHaveTextContent(/signed in/i);
+		expect(screen.getByText("hayasaka bot")).toBeInTheDocument();
 	});
 
 	it("shows an empty state", async () => {

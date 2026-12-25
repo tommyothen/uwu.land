@@ -1,9 +1,9 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FEED_SOURCES } from "../src/ban-feeds.ts";
 import { linkPagesOnDomains, markForDeletion, parseBannableDomain, parseHostname } from "./domain-sweep.mjs";
+import { bannedKeyNames, captureWrangler, runWrangler } from "./wrangler.mjs";
 
 const [action, argument] = process.argv.slice(2);
 
@@ -63,17 +63,7 @@ if (action === "list" && argument === undefined) {
 // `--auto` lists bans written by any feed in src/ban-feeds.ts, each value
 // naming its feed ("auto" for grabify, "urlhaus"); `--manual` lists the rest.
 function listBySource(source) {
-	const listed = runWranglerCapture([
-		"kv",
-		"key",
-		"list",
-		"--binding",
-		"UWU",
-		"--prefix",
-		"banned:",
-		"--remote"
-	]);
-	const keys = parseListedKeys(listed);
+	const keys = bannedKeyNames();
 	const values = getValuesInBatches(keys);
 	const matches = keys
 		.map((name) => ({ name, value: values.get(name) ?? null }))
@@ -84,18 +74,6 @@ function listBySource(source) {
 	console.log(JSON.stringify(matches, null, 2));
 }
 
-function parseListedKeys(output) {
-	try {
-		const listed = JSON.parse(output);
-		if (!Array.isArray(listed)) throw new Error("expected an array");
-		return listed.flatMap((entry) =>
-			typeof entry?.name === "string" ? [entry.name] : []
-		);
-	} catch (error) {
-		throw new Error(`Wrangler returned invalid KV key list JSON: ${error.message}`);
-	}
-}
-
 function getValuesInBatches(keys) {
 	const values = new Map();
 	const directory = mkdtempSync(join(tmpdir(), "uwu-banned-"));
@@ -104,7 +82,7 @@ function getValuesInBatches(keys) {
 		for (let index = 0; index < keys.length; index += 100) {
 			const filename = join(directory, `${index}.json`);
 			writeFileSync(filename, JSON.stringify(keys.slice(index, index + 100)));
-			const output = runWranglerCapture([
+			const output = captureWrangler([
 				"kv",
 				"bulk",
 				"get",
@@ -141,32 +119,4 @@ function parseBulkValues(output) {
 	} catch (error) {
 		throw new Error(`Wrangler returned invalid KV bulk get JSON: ${error.message}`);
 	}
-}
-
-function runWrangler(args) {
-	const result = spawnSync("pnpm", ["exec", "wrangler", ...args], {
-		stdio: "inherit",
-		shell: process.platform === "win32"
-	});
-	if (result.error !== undefined) {
-		throw result.error;
-	}
-	if (result.status !== 0) {
-		process.exit(result.status ?? 1);
-	}
-}
-
-function runWranglerCapture(args) {
-	const result = spawnSync("pnpm", ["exec", "wrangler", ...args], {
-		encoding: "utf8",
-		shell: process.platform === "win32"
-	});
-	if (result.error !== undefined) {
-		throw result.error;
-	}
-	if (result.status !== 0) {
-		process.stderr.write(result.stderr);
-		process.exit(result.status ?? 1);
-	}
-	return result.stdout;
 }

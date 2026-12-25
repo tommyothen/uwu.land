@@ -6,7 +6,7 @@ import { deleteLink, listLinks } from "@/lib/api";
 import { LinkTable } from "./link-table";
 
 const { mockGetToken } = vi.hoisted(() => ({
-	mockGetToken: vi.fn(async () => "tok")
+	mockGetToken: vi.fn<() => Promise<string | null>>(async () => "tok")
 }));
 
 vi.mock("@clerk/react-router", () => ({
@@ -89,6 +89,20 @@ describe("LinkTable", () => {
 		await waitFor(() =>
 			expect(screen.queryByText("uwu.land/aaaaa")).not.toBeInTheDocument()
 		);
+	});
+
+	it("keeps the row and says why when the session has expired", async () => {
+		listLinksMock.mockResolvedValueOnce({ links: [rowA] });
+		const user = userEvent.setup();
+		render(<LinkTable />);
+
+		await user.click(await screen.findByRole("button", { name: /delete/i }));
+		mockGetToken.mockResolvedValueOnce(null);
+		await user.click(screen.getByRole("button", { name: /confirm/i }));
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(/session expired/i);
+		expect(screen.getByText("uwu.land/aaaaa")).toBeInTheDocument();
+		expect(deleteLinkMock).not.toHaveBeenCalled();
 	});
 
 	it("prepends a newly created link", async () => {
