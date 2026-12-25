@@ -4,10 +4,10 @@ import type { CreateLinkResponse } from "@uwu/shared";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { AddressLabel } from "@/components/postal/address-label";
-import { QrStamp } from "@/components/postal/qr-stamp";
 import { RubberStamp } from "@/components/postal/rubber-stamp";
 import { createLink, UwuApiError } from "@/lib/api";
 import { getGsap, loadGsap, prefersReducedMotion } from "@/lib/motion";
+import { getQrStamp, loadQrStamp } from "@/lib/qr-stamp-loader";
 import { useClerkAuth } from "@/lib/session";
 import { useTurnstile } from "@/lib/turnstile";
 
@@ -145,12 +145,14 @@ export function ShortenBox() {
 		ctxRef.current = gsap.context(() => {}, scope);
 	}
 
-	// gsap is fetched on the first touch of the input, never on mount: a visitor
-	// who only reads the page (or who asked for reduced motion) downloads none of
-	// it. Anyone who submits before it lands takes the no-animation path below.
-	function warmMotion() {
+	// gsap and the QR stamp are fetched on the first touch of the input, never on
+	// mount: a visitor who only reads the page downloads neither, and one who
+	// asked for reduced motion skips gsap. Anyone who submits before gsap lands
+	// takes the no-animation path below.
+	function warmUp() {
 		if (warmed.current) return;
 		warmed.current = true;
+		void loadQrStamp();
 		const ready = getGsap();
 		if (ready) {
 			attachGsap(ready);
@@ -328,7 +330,9 @@ export function ShortenBox() {
 					);
 
 		request
-			.then((created) => {
+			.then(async (created) => {
+				// Resolves null if the chunk fails, and the link shows without its QR.
+				if (getQrStamp() === null) await loadQrStamp();
 				apiResult.current = { ok: true, link: created };
 				tryProceed(motion);
 			})
@@ -380,6 +384,7 @@ export function ShortenBox() {
 
 	const showResult = (phase === "arriving" || phase === "success") && link !== null;
 	const showForm = !showResult;
+	const QrStamp = getQrStamp();
 	const disabled = phase === "departing" || phase === "awaiting";
 
 	// A couple of quiet postal notes for the curious (spec §9 easter eggs):
@@ -419,9 +424,9 @@ export function ShortenBox() {
 							required
 							disabled={disabled}
 							value={url}
-							onFocus={warmMotion}
+							onFocus={warmUp}
 							onChange={(event) => {
-								warmMotion();
+								warmUp();
 								setUrl(event.target.value);
 							}}
 							placeholder="https://verylongsite.com/a/really/long/path"
@@ -490,7 +495,9 @@ export function ShortenBox() {
 				<div className="result-stack">
 					<div className="result-card text-left">
 						<div className="result-columns">
-							<QrStamp url={link.short_url} slug={link.slug} onAnnounce={setAnnounce} />
+							{QrStamp && (
+								<QrStamp url={link.short_url} slug={link.slug} onAnnounce={setAnnounce} />
+							)}
 							<div className="result-receipt">
 								<div className="result-address min-w-0">
 									<p className="text-base leading-[1.35] text-muted-foreground">
