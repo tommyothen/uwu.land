@@ -25,8 +25,9 @@ export interface ClerkAuth {
 
 /**
  * Published by the Clerk shell from inside `<ClerkProvider>`. Null means the
- * provider is not mounted, which happens only when the root loader saw no
- * session, so a null here can never strand a signed-in user without a token.
+ * provider is not mounted. That happens when the root loader saw no session, or
+ * on a static document, which runs no React, so a null here can never strand a
+ * signed-in user without a token.
  */
 const ClerkAuthContext = createContext<ClerkAuth | null>(null);
 

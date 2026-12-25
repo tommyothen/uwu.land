@@ -1,11 +1,9 @@
-"use client";
-
 import { Moon, Sun } from "lucide-react";
-import { useEffect, useState } from "react";
-import { getTheme, setTheme, type Theme } from "@/lib/theme";
 
 /**
- * Sun/moon toggle wired to theme.ts (spec §9, §11).
+ * Sun/moon toggle (spec §9, §11). Plain markup: the inline theme script in
+ * root.tsx handles the click through `data-theme-toggle`, and CSS shows the icon
+ * for the current theme, so it works on pages that ship no React.
  *
  * `variant="chrome"` (default) is the bordered icon button used in the app
  * chrome (site header, dashboard). `variant="bare"` is a borderless, ink-tinted
@@ -16,22 +14,6 @@ export function ThemeToggle({
 }: {
 	variant?: "chrome" | "bare";
 }) {
-	const [theme, setThemeState] = useState<Theme>("light");
-
-	useEffect(() => {
-		try {
-			setThemeState(getTheme());
-		} catch {
-			// No localStorage/matchMedia (e.g. hardened envs): keep the default.
-		}
-	}, []);
-
-	function toggle() {
-		const next: Theme = theme === "dark" ? "light" : "dark";
-		setThemeState(next);
-		setTheme(next);
-	}
-
 	const className =
 		variant === "bare"
 			? "inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-foreground/75 transition hover:bg-foreground/[0.06] hover:text-foreground"
@@ -41,15 +23,12 @@ export function ThemeToggle({
 	return (
 		<button
 			type="button"
-			onClick={toggle}
+			data-theme-toggle=""
 			aria-label="Toggle dark mode"
 			className={className}
 		>
-			{theme === "dark" ? (
-				<Sun className={iconSize} aria-hidden="true" />
-			) : (
-				<Moon className={iconSize} aria-hidden="true" />
-			)}
+			<Sun className={`${iconSize} hidden dark:block`} aria-hidden="true" />
+			<Moon className={`${iconSize} dark:hidden`} aria-hidden="true" />
 		</button>
 	);
 }

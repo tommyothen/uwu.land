@@ -1,4 +1,5 @@
 import { applyD1Migrations, env } from "cloudflare:test";
+import type { Env } from "../../src/worker";
 
 type MigrationEnv = typeof env & {
 	TEST_MIGRATIONS: Parameters<typeof applyD1Migrations>[1];
@@ -23,4 +24,25 @@ export async function resetD1(db: D1Database): Promise<void> {
 		db.prepare("DELETE FROM click_materialization_state"),
 		db.prepare("DELETE FROM users")
 	]);
+}
+
+/**
+ * The test env with a hook on every SQL statement the Worker prepares: record
+ * it to count statements, or throw to stand in for a D1 failure. The Durable
+ * Objects hold their own binding, so their statements are not seen.
+ */
+export function observeD1(onPrepare: (query: string) => void): Env {
+	const DB = new Proxy(env.DB, {
+		get(target, property) {
+			if (property === "prepare") {
+				return (query: string) => {
+					onPrepare(query);
+					return target.prepare(query);
+				};
+			}
+			const value = Reflect.get(target, property, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		}
+	});
+	return { ...env, DB };
 }

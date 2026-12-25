@@ -20,7 +20,21 @@ import "@fontsource-variable/instrument-sans";
 import "@fontsource/space-mono";
 import bricolageWoff2 from "@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2?url";
 
-const themeBootstrap = `(() => { try { const stored = localStorage.getItem("uwu-theme"); const theme = stored === "dark" || stored === "light" ? stored : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); document.documentElement.classList.toggle("dark", theme === "dark"); } catch {} })();`;
+// The one theme path for every page. It runs before first paint, and handles the
+// toggle by delegation so the button works on pages that ship no React.
+const themeScript = `(() => {
+	const root = document.documentElement;
+	try {
+		const stored = localStorage.getItem("uwu-theme");
+		const theme = stored === "dark" || stored === "light" ? stored : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+		root.classList.toggle("dark", theme === "dark");
+	} catch {}
+	document.addEventListener("click", (event) => {
+		if (!event.target.closest?.("[data-theme-toggle]")) return;
+		const dark = root.classList.toggle("dark");
+		try { localStorage.setItem("uwu-theme", dark ? "dark" : "light"); } catch {}
+	});
+})();`;
 
 export const middleware: Route.MiddlewareFunction[] = [clerkMiddleware()];
 
@@ -42,6 +56,30 @@ const CLERK_ROUTE_PREFIXES = [
 	"routes/dashboard",
 	"routes/dev-account-preview"
 ];
+
+// Routes with no state, effects or handlers of their own. Loaded directly, they
+// are finished HTML: the server leaves out React, the router and Clerk.
+const STATIC_ROUTE_IDS = new Set([
+	"routes/docs",
+	"routes/privacy",
+	"routes/terms",
+	"routes/acceptable-use",
+	"routes/refunds",
+	"routes/not-found",
+	"routes/catch-all"
+]);
+
+/**
+ * True only while the server renders a document for a static route. A visitor
+ * who reaches one by client-side navigation is already running React, so the
+ * browser always answers false and keeps its scripts and providers.
+ */
+function useStaticDocument(): boolean {
+	const matches = useMatches();
+	return (
+		import.meta.env.SSR && matches.some((match) => STATIC_ROUTE_IDS.has(match.id))
+	);
+}
 
 const ClerkShell = lazy(() => import("./clerk-shell"));
 
@@ -67,6 +105,7 @@ export const meta: Route.MetaFunction = () => [
 ];
 
 export function Layout({ children }: { children: ReactNode }) {
+	const staticDocument = useStaticDocument();
 	return (
 		<html lang="en" suppressHydrationWarning>
 			<head>
@@ -74,13 +113,17 @@ export function Layout({ children }: { children: ReactNode }) {
 				<meta name="viewport" content="width=device-width, initial-scale=1" />
 				<Meta />
 				<Links />
-				<script>{themeBootstrap}</script>
+				<script>{themeScript}</script>
 			</head>
 			<body className="antialiased">
 				{children}
 				<div aria-hidden="true" className="grain-layer" />
-				<ScrollRestoration />
-				<Scripts />
+				{!staticDocument && (
+					<>
+						<ScrollRestoration />
+						<Scripts />
+					</>
+				)}
 			</body>
 		</html>
 	);
@@ -88,21 +131,24 @@ export function Layout({ children }: { children: ReactNode }) {
 
 export default function App({ loaderData }: Route.ComponentProps) {
 	const hasSession = loaderData?.hasSession === true;
+	const staticDocument = useStaticDocument();
 	const matches = useMatches();
 	const needsClerk =
-		hasSession ||
+		(hasSession && !staticDocument) ||
 		matches.some((match) =>
 			CLERK_ROUTE_PREFIXES.some((prefix) => match.id.startsWith(prefix))
 		);
 
 	// Anonymous visitors to the landing page, the docs and the legal pages get no
-	// provider, so none of Clerk's client JavaScript enters their graph. Signed-in
-	// visitors get the shell around the whole tree: the route content sits inside
-	// the lazy boundary, so nothing under it is interactive (and no link can be
-	// created) until the provider and its token accessor are mounted.
+	// provider, so none of Clerk's client JavaScript enters their graph. Neither
+	// does a static document, signed in or not: its header only reads hasSession.
+	// Other signed-in visitors get the shell around the whole tree: the route
+	// content sits inside the lazy boundary, so nothing under it is interactive
+	// (and no link can be created) until the provider and its token accessor are
+	// mounted.
 	if (!needsClerk) {
 		return (
-			<HasSessionProvider value={false}>
+			<HasSessionProvider value={hasSession}>
 				<Outlet />
 			</HasSessionProvider>
 		);

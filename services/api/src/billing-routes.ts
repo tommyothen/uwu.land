@@ -5,7 +5,7 @@ import type {
 } from "@uwu/shared";
 import { LAUNCH_OFFER } from "@uwu/shared";
 import type { Context } from "hono";
-import { z } from "zod";
+import * as z from "zod";
 import type { AuthOptions } from "./auth";
 import {
 	configuredLifetimePriceIds,

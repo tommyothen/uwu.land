@@ -18,7 +18,7 @@ client with Clerk session JWTs and holds no data of its own. See the
 | `app/routes.ts` | Route table (below) |
 | `app/routes/` | Route modules |
 | `src/components/` | UI: `shorten-box`, `link-table`, `link-create`, `key-*`, `account-panel`, `site-header`, `postal/`, `ui/` (shadcn primitives) |
-| `src/lib/` | `api.ts` (typed `/api/v1` client), `errors.ts`, `theme.ts`, `cloud-paths.ts`, `utils.ts` |
+| `src/lib/` | `api.ts` (typed `/api/v1` client), `errors.ts`, `qr-stamp-loader.ts`, `cloud-paths.ts`, `utils.ts` |
 | `src/app/docs/` | API docs content |
 
 ### Routes
@@ -43,7 +43,12 @@ webhooks (Checkout and Billing Portal); this app only starts the redirect.
 "Riso Post Office": riso-print grain over a postal metaphor. The type stack is
 Bricolage Grotesque (display and wordmark), Instrument Sans (body and UI), and
 Space Mono (postal jobs and slugs), all self-hosted via Fontsource. Styling uses
-shadcn tokens, and `theme-toggle.tsx` with `src/lib/theme.ts` handles light and dark.
+shadcn tokens. An inline script in `app/root.tsx` applies the light or dark theme
+before first paint and handles every `theme-toggle.tsx` button.
+
+The docs, legal and 404 pages ship no client JavaScript beyond that script. They
+are listed in `STATIC_ROUTE_IDS` in `app/root.tsx`; take a route off the list
+before giving it state, effects or handlers.
 
 ## Environment
 

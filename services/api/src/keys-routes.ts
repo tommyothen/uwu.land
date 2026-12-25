@@ -3,7 +3,7 @@ import { TIERS } from "@uwu/shared";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import type { Context } from "hono";
-import { z } from "zod";
+import * as z from "zod";
 import type { AuthOptions } from "./auth";
 import { errorResponse } from "./errors";
 import { generateApiKey } from "./keys";
@@ -134,21 +134,15 @@ export async function deleteKey(
 		return errorResponse(404, "not_found", "API key not found.");
 	}
 
-	const db = drizzle(c.env.DB);
-	const [row] = await db
-		.select({ id: apiKeys.id })
-		.from(apiKeys)
+	const [revoked] = await drizzle(c.env.DB)
+		.update(apiKeys)
+		.set({ revokedAt: new Date() })
 		.where(and(eq(apiKeys.id, id), eq(apiKeys.userId, auth.userId)))
-		.limit(1)
+		.returning({ id: apiKeys.id })
 		.all();
-	if (row === undefined) {
+	if (revoked === undefined) {
 		return errorResponse(404, "not_found", "API key not found.");
 	}
 
-	await db
-		.update(apiKeys)
-		.set({ revokedAt: new Date() })
-		.where(eq(apiKeys.id, id))
-		.run();
 	return new Response(null, { status: 204 });
 }

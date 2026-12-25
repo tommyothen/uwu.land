@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLink, UwuApiError } from "@/lib/api";
 import { getGsap, loadGsap, prefersReducedMotion } from "@/lib/motion";
+import { loadQrStamp } from "@/lib/qr-stamp-loader";
 import { ClerkAuthProvider } from "@/lib/session";
 import { useTurnstile } from "@/lib/turnstile";
 import { ShortenBox } from "./shorten-box";
@@ -140,6 +141,11 @@ async function submit(url = "https://example.com/page") {
 	fireEvent.change(input, { target: { value: url } });
 	fireEvent.submit(input.closest("form") as HTMLFormElement);
 }
+
+// Fake timers never let the real import settle, so the stamp loads up front.
+beforeAll(async () => {
+	await loadQrStamp();
+});
 
 beforeEach(() => {
 	vi.useFakeTimers();

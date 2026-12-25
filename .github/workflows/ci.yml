@@ -1,10 +1,19 @@
 name: CI
 
+# Pull requests run once each: without the branch filter, every commit on an
+# open pull request would run for the push as well.
 on:
   push:
+    branches: [main]
   pull_request:
 
-# The job only reads the repo; nothing here needs a write-scoped token.
+# A new commit cancels its pull request's earlier run. Pushes to main get a group
+# each, so they are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# The jobs only read the repo; nothing here needs a write-scoped token.
 permissions:
   contents: read
 
@@ -39,5 +48,31 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Test
-        run: pnpm test
+      - name: Test everything but the API
+        run: pnpm test --filter='!uwu-land-api'
+
+  # Over half the old job's time. Leave Vitest's isolation on: without it, tests
+  # fail on shared state.
+  api-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.3.0
+
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test the API
+        run: pnpm test --filter=uwu-land-api
