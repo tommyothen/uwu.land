@@ -1,0 +1,3 @@
+# Only Vite's content-hashed output belongs under /assets/: browsers keep these for a year.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

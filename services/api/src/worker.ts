@@ -93,7 +93,10 @@ export function createApp(options: WorkerOptions = {}): Hono<{ Bindings: Env }> 
 				corsOrigins((c.env as Env).CORS_DEV_ORIGIN).includes(origin)
 					? origin
 					: null,
-			allowMethods: ["GET", "POST", "OPTIONS", "DELETE"]
+			allowMethods: ["GET", "POST", "OPTIONS", "DELETE"],
+			// Two hours, the longest Chromium will cache a preflight. Real
+			// responses still get their own origin check.
+			maxAge: 7200
 		})
 	);
 

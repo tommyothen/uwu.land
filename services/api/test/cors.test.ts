@@ -29,6 +29,7 @@ describe("CORS on /api/v1", () => {
 		expect(response.headers.get("access-control-allow-origin")).toBe(
 			"https://app.uwu.land"
 		);
+		expect(response.headers.get("access-control-max-age")).toBe("7200");
 	});
 
 	it("allows the dev dashboard origin when CORS_DEV_ORIGIN names it", async () => {
