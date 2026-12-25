@@ -1,10 +1,15 @@
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 
 // Every maintenance script reaches production through these helpers.
 
 // Node stops a captured child at 1 MiB of output by default, which a wide D1
 // read or a full ban list passes easily.
 const MAX_BUFFER = 64 * 1024 * 1024;
+
+// The tests point this at a stub so they never reach production.
+const WRANGLER_ENTRY = process.env.UWU_WRANGLER_ENTRY ?? resolveWranglerEntry();
 
 /** Runs Wrangler with its output shown to the operator, exiting if it fails. */
 export function runWrangler(args) {
@@ -27,7 +32,12 @@ export function d1Rows(sql) {
 
 /** Runs one D1 write against production and returns how many rows it changed. */
 export function d1Changes(sql) {
-	return d1Execute(sql).reduce((total, entry) => total + Number(entry?.meta?.changes ?? 0), 0);
+	const changes = d1Execute(sql).map((entry) => entry?.meta?.changes);
+	// Never read a missing count as zero: the write may well have gone through.
+	if (changes.length === 0 || !changes.every(Number.isInteger)) {
+		throw new Error("Wrangler returned no D1 change count, so the write may or may not have applied");
+	}
+	return changes.reduce((total, count) => total + count, 0);
 }
 
 /** Lists the names of every `banned:` key in production KV. */
@@ -57,11 +67,17 @@ function parseArray(output, source) {
 	}
 }
 
+/** Finds the script behind the `wrangler` command in the installed package. */
+function resolveWranglerEntry() {
+	const require = createRequire(import.meta.url);
+	const manifest = require.resolve("wrangler/package.json");
+	return join(dirname(manifest), require(manifest).bin.wrangler);
+}
+
+// Runs Wrangler's script with Node directly. Going through `pnpm` would need a
+// shell on Windows, and the SQL in `args` can hold URLs that strangers chose.
 function spawnWrangler(args, options) {
-	const result = spawnSync("pnpm", ["exec", "wrangler", ...args], {
-		...options,
-		shell: process.platform === "win32"
-	});
+	const result = spawnSync(process.execPath, [WRANGLER_ENTRY, ...args], { ...options, shell: false });
 	if (result.error !== undefined) throw result.error;
 	if (result.status !== 0) {
 		// With --json, Wrangler reports API errors on stdout. Both are null when
