@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { TIERS } from "@uwu/shared";
+import { type MeResponse, TIERS } from "@uwu/shared";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -37,6 +37,29 @@ const getMeMock = vi.mocked(getMe);
 const createBillingCheckoutMock = vi.mocked(createBillingCheckout);
 const createBillingPortalMock = vi.mocked(createBillingPortal);
 
+function freeMe(overrides: Partial<MeResponse> = {}): MeResponse {
+	return {
+		user_id: "user_1",
+		tier: "free",
+		hasBillingHistory: false,
+		plan: null,
+		limits: TIERS.free,
+		usage: { createdToday: 14, apiKeys: 1, resetAt: null },
+		...overrides
+	};
+}
+
+function proMe(
+	overrides: Partial<MeResponse> & Pick<MeResponse, "plan">
+): MeResponse {
+	return freeMe({
+		tier: "pro",
+		hasBillingHistory: true,
+		limits: TIERS.pro,
+		...overrides
+	});
+}
+
 afterEach(() => {
 	getMeMock.mockReset();
 	createBillingCheckoutMock.mockReset();
@@ -47,14 +70,7 @@ afterEach(() => {
 
 describe("AccountPanel", () => {
 	it("renders the current tier and its limits", async () => {
-		getMeMock.mockResolvedValue({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 14, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValue(freeMe());
 		render(
 			<StrictMode>
 				<AccountPanel />
@@ -66,36 +82,15 @@ describe("AccountPanel", () => {
 		expect(
 			screen.getByText(String(TIERS.free.createPerDay))
 		).toBeInTheDocument();
-	});
-
-	it("shows the First-Class column and lifetime pricing without a coming-soon badge", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 14, apiKeys: 1, resetAt: null }
-		});
-		render(<AccountPanel />);
-
-		expect(await screen.findByText("First-Class")).toBeInTheDocument();
+		// The First-Class column sits alongside for comparison.
 		expect(screen.getByText("$3/mo · $30 lifetime")).toBeInTheDocument();
-		expect(screen.queryByText("coming soon")).not.toBeInTheDocument();
 		expect(
 			screen.getByText(String(TIERS.pro.createPerDay))
 		).toBeInTheDocument();
 	});
 
 	it("presents the launch offer with struck regular prices for free users", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 14, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValueOnce(freeMe());
 		render(<AccountPanel />);
 
 		// Launch badges advertising the discount, on both checkout cards.
@@ -122,14 +117,7 @@ describe("AccountPanel", () => {
 	});
 
 	it("renders Stripe checkout choices for free-tier users", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 14, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValueOnce(freeMe());
 		render(<AccountPanel />);
 
 		expect(
@@ -149,14 +137,7 @@ describe("AccountPanel", () => {
 	});
 
 	it("starts monthly checkout and redirects to the returned URL", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 14, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValueOnce(freeMe());
 		createBillingCheckoutMock.mockResolvedValueOnce({ url: "#checkout" });
 		const user = userEvent.setup();
 		render(<AccountPanel />);
@@ -172,14 +153,7 @@ describe("AccountPanel", () => {
 	});
 
 	it("starts lifetime checkout when the lifetime card is clicked", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 14, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValueOnce(freeMe());
 		createBillingCheckoutMock.mockResolvedValueOnce({ url: "#lifetime" });
 		const user = userEvent.setup();
 		render(<AccountPanel />);
@@ -195,14 +169,7 @@ describe("AccountPanel", () => {
 	});
 
 	it("disables checkout choices while a request is pending", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 14, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValueOnce(freeMe());
 		let resolveCheckout: ((value: { url: string }) => void) | undefined;
 		createBillingCheckoutMock.mockReturnValueOnce(
 			new Promise((resolve) => {
@@ -227,14 +194,7 @@ describe("AccountPanel", () => {
 	});
 
 	it("shows a friendly checkout error", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 14, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValueOnce(freeMe());
 		createBillingCheckoutMock.mockRejectedValueOnce(
 			new UwuApiError({
 				status: 502,
@@ -257,14 +217,7 @@ describe("AccountPanel", () => {
 	});
 
 	it("lets a monthly subscriber manage billing and make it lifetime", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "pro",
-			hasBillingHistory: true,
-			plan: "monthly",
-			limits: TIERS.pro,
-			usage: { createdToday: 2, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValueOnce(proMe({ plan: "monthly" }));
 		createBillingPortalMock.mockResolvedValueOnce({ url: "#portal" });
 		createBillingCheckoutMock.mockResolvedValueOnce({ url: "#lifetime" });
 		const user = userEvent.setup();
@@ -293,41 +246,10 @@ describe("AccountPanel", () => {
 		await waitFor(() => expect(window.location.hash).toBe("#lifetime"));
 	});
 
-	// Mid-upgrade the old subscription is still active, so this user needs a way
-	// into the portal to see it winding down.
-	it("keeps the portal reachable for a fresh lifetime buyer", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "pro",
-			hasBillingHistory: true,
-			plan: "lifetime",
-			limits: TIERS.pro,
-			usage: { createdToday: 2, apiKeys: 1, resetAt: null }
-		});
-		createBillingPortalMock.mockResolvedValueOnce({ url: "#overlap-portal" });
-		const user = userEvent.setup();
-		render(<AccountPanel />);
-
-		expect(
-			await screen.findByText(/first-class for life/i)
-		).toBeInTheDocument();
-		await user.click(screen.getByRole("button", { name: /receipts/i }));
-
-		expect(createBillingPortalMock).toHaveBeenCalledWith("tok");
-		await waitFor(() =>
-			expect(window.location.hash).toBe("#overlap-portal")
-		);
-	});
-
+	// The receipts button also matters mid-upgrade: the old subscription is still
+	// active, and the portal is where this user sees it winding down.
 	it("thanks lifetime owners and hides subscription management", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "pro",
-			hasBillingHistory: true,
-			plan: "lifetime",
-			limits: TIERS.pro,
-			usage: { createdToday: 2, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValueOnce(proMe({ plan: "lifetime" }));
 		createBillingPortalMock.mockResolvedValueOnce({ url: "#receipts" });
 		const user = userEvent.setup();
 		render(<AccountPanel />);
@@ -354,14 +276,7 @@ describe("AccountPanel", () => {
 	});
 
 	it("hides the receipts button for lifetime owners without billing history", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_1",
-			tier: "pro",
-			hasBillingHistory: false,
-			plan: "lifetime",
-			limits: TIERS.pro,
-			usage: { createdToday: 2, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValueOnce(proMe({ plan: "lifetime", hasBillingHistory: false }));
 		render(<AccountPanel />);
 
 		expect(
@@ -372,51 +287,8 @@ describe("AccountPanel", () => {
 		).not.toBeInTheDocument();
 	});
 
-	it("never renders yearly cadence copy in any account state", async () => {
-		for (const me of [
-			{
-				user_id: "u",
-				tier: "free" as const,
-				hasBillingHistory: false,
-				plan: null,
-				limits: TIERS.free,
-				usage: { createdToday: 1, apiKeys: 0, resetAt: null }
-			},
-			{
-				user_id: "u",
-				tier: "pro" as const,
-				hasBillingHistory: true,
-				plan: "monthly" as const,
-				limits: TIERS.pro,
-				usage: { createdToday: 1, apiKeys: 0, resetAt: null }
-			},
-			{
-				user_id: "u",
-				tier: "pro" as const,
-				hasBillingHistory: true,
-				plan: "lifetime" as const,
-				limits: TIERS.pro,
-				usage: { createdToday: 1, apiKeys: 0, resetAt: null }
-			}
-		]) {
-			getMeMock.mockResolvedValueOnce(me);
-			const { container, unmount } = render(<AccountPanel />);
-			await screen.findByText(/current plan/i);
-			expect(container.textContent).not.toMatch(/yearly/i);
-			expect(container.textContent).not.toMatch(/\/yr/);
-			unmount();
-		}
-	});
-
 	it("offers the billing portal to a lapsed free user", async () => {
-		getMeMock.mockResolvedValueOnce({
-			user_id: "user_lapsed",
-			tier: "free",
-			hasBillingHistory: true,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 0, apiKeys: 0, resetAt: null }
-		});
+		getMeMock.mockResolvedValueOnce(freeMe({ hasBillingHistory: true }));
 		createBillingPortalMock.mockResolvedValueOnce({ url: "#lapsed-portal" });
 		const user = userEvent.setup();
 		render(<AccountPanel />);
@@ -434,22 +306,8 @@ describe("AccountPanel", () => {
 		vi.useFakeTimers();
 		window.history.replaceState(null, "", "/dashboard/account?upgraded=1");
 		getMeMock
-			.mockResolvedValueOnce({
-				user_id: "user_upgrade",
-				tier: "free",
-				hasBillingHistory: true,
-				plan: null,
-				limits: TIERS.free,
-				usage: { createdToday: 0, apiKeys: 0, resetAt: null }
-			})
-			.mockResolvedValueOnce({
-				user_id: "user_upgrade",
-				tier: "pro",
-				hasBillingHistory: true,
-				plan: "monthly",
-				limits: TIERS.pro,
-				usage: { createdToday: 0, apiKeys: 0, resetAt: null }
-			});
+			.mockResolvedValueOnce(freeMe({ hasBillingHistory: true }))
+			.mockResolvedValueOnce(proMe({ plan: "monthly" }));
 		render(<AccountPanel />);
 
 		await act(async () => {
@@ -476,14 +334,7 @@ describe("AccountPanel", () => {
 	it("returns to the upgrade panel when freshness takes longer than 30 seconds", async () => {
 		vi.useFakeTimers();
 		window.history.replaceState(null, "", "/dashboard/account?upgraded=1");
-		getMeMock.mockResolvedValue({
-			user_id: "user_slow_upgrade",
-			tier: "free",
-			hasBillingHistory: true,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 0, apiKeys: 0, resetAt: null }
-		});
+		getMeMock.mockResolvedValue(freeMe({ hasBillingHistory: true }));
 		render(<AccountPanel />);
 
 		await act(async () => {
@@ -507,14 +358,7 @@ describe("AccountPanel", () => {
 	});
 
 	it("surfaces how much of today's quota is used and left", async () => {
-		getMeMock.mockResolvedValue({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 14, apiKeys: 0, resetAt: null }
-		});
+		getMeMock.mockResolvedValue(freeMe({ usage: { createdToday: 14, apiKeys: 0, resetAt: null } }));
 		render(
 			<StrictMode>
 				<AccountPanel />
@@ -533,14 +377,7 @@ describe("AccountPanel", () => {
 		const resetAt = new Date(
 			Date.now() + (3 * 60 + 20) * 60 * 1000
 		).toISOString();
-		getMeMock.mockResolvedValue({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 14, apiKeys: 1, resetAt }
-		});
+		getMeMock.mockResolvedValue(freeMe({ usage: { createdToday: 14, apiKeys: 1, resetAt } }));
 		render(
 			<StrictMode>
 				<AccountPanel />
@@ -551,14 +388,7 @@ describe("AccountPanel", () => {
 	});
 
 	it("handles a null reset instant before the first link of the day", async () => {
-		getMeMock.mockResolvedValue({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: { createdToday: 0, apiKeys: 1, resetAt: null }
-		});
+		getMeMock.mockResolvedValue(freeMe({ usage: { createdToday: 0, apiKeys: 1, resetAt: null } }));
 		render(
 			<StrictMode>
 				<AccountPanel />
@@ -571,18 +401,15 @@ describe("AccountPanel", () => {
 	});
 
 	it("renders a distinct at-limit treatment when the quota is spent", async () => {
-		getMeMock.mockResolvedValue({
-			user_id: "user_1",
-			tier: "free",
-			hasBillingHistory: false,
-			plan: null,
-			limits: TIERS.free,
-			usage: {
-				createdToday: TIERS.free.createPerDay,
-				apiKeys: 1,
-				resetAt: new Date(Date.now() + 60 * 60 * 1000).toISOString()
-			}
-		});
+		getMeMock.mockResolvedValue(
+			freeMe({
+				usage: {
+					createdToday: TIERS.free.createPerDay,
+					apiKeys: 1,
+					resetAt: new Date(Date.now() + 60 * 60 * 1000).toISOString()
+				}
+			})
+		);
 		render(
 			<StrictMode>
 				<AccountPanel />

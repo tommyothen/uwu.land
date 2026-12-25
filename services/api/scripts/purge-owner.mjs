@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
+import { d1Changes, d1Rows } from "./wrangler.mjs";
 
 // Takes down every link belonging to one owner: a live account by Clerk user
 // id, or a deleted one by the deleted_owner_hash shown in
@@ -10,9 +10,8 @@ import { pathToFileURL } from "node:url";
 // Always runs against production (--remote).
 
 // Rows listed per D1 query in a dry run. URLs are capped at 2048 characters
-// on input, so a page of them stays well inside D1_MAX_BUFFER.
+// on input, so a page of them stays well inside wrangler.mjs's MAX_BUFFER.
 const PAGE_SIZE = 200;
-const D1_MAX_BUFFER = 16 * 1024 * 1024;
 
 // Mirrors DELETED_OWNER_HASH_PREFIX and deletedOwnerHash in
 // src/clerk-webhook.ts; keep the two in sync. The tests pin the same vector on
@@ -83,34 +82,6 @@ function main() {
 			? `No live links found for ${owners[0]}.`
 			: `${found} link(s). Run again with --yes to delete them.`
 	);
-}
-
-function d1Rows(sql) {
-	return d1Execute(sql).flatMap((entry) => (Array.isArray(entry.results) ? entry.results : []));
-}
-
-function d1Changes(sql) {
-	return d1Execute(sql).reduce((total, entry) => total + Number(entry?.meta?.changes ?? 0), 0);
-}
-
-function d1Execute(sql) {
-	const result = spawnSync(
-		"pnpm",
-		["exec", "wrangler", "d1", "execute", "uwu-land", "--remote", "--json", "--command", sql],
-		{ encoding: "utf8", maxBuffer: D1_MAX_BUFFER, shell: process.platform === "win32" }
-	);
-	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0) {
-		process.stderr.write(result.stderr);
-		process.exit(result.status ?? 1);
-	}
-	try {
-		const payload = JSON.parse(result.stdout);
-		if (!Array.isArray(payload)) throw new Error("expected an array");
-		return payload;
-	} catch (error) {
-		throw new Error(`Wrangler returned invalid D1 JSON: ${error.message}`);
-	}
 }
 
 const invokedDirectly =

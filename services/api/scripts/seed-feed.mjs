@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { applyGuards, BAN_FEEDS, parseFeed } from "../src/ban-feeds.ts";
 import { linkPagesOnDomains, markForDeletion } from "./domain-sweep.mjs";
+import { bannedKeyNames, runWrangler } from "./wrangler.mjs";
 
 // Bulk-adds a feed's current domains, for the first import the daily sync's
 // per-feed cap deliberately refuses. Same parsing and guards as the sync
@@ -33,8 +33,8 @@ if (rejected.length > 0) {
 	console.error(`Ignored ${rejected.length} allowlisted domain(s) or public suffix(es): ${rejected.join(", ")}`);
 }
 
-const existing = listBannedDomains();
-const missing = accepted.filter((domain) => !existing.has(domain));
+const existing = new Set(bannedKeyNames());
+const missing = accepted.filter((domain) => !existing.has(`banned:${domain}`));
 console.log(
 	`${feed.source}: ${candidateLines.length} line(s), ${domains.length} domain(s), ${missing.length} not yet banned.`
 );
@@ -87,39 +87,4 @@ async function fetchFeed(url) {
 		process.exit(1);
 	}
 	return response.text();
-}
-
-function listBannedDomains() {
-	const result = spawnSync(
-		"pnpm",
-		["exec", "wrangler", "kv", "key", "list", "--binding", "UWU", "--prefix", "banned:", "--remote"],
-		{ encoding: "utf8", maxBuffer: 64 * 1024 * 1024, shell: process.platform === "win32" }
-	);
-	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0) {
-		process.stderr.write(result.stderr);
-		process.exit(result.status ?? 1);
-	}
-	try {
-		const listed = JSON.parse(result.stdout);
-		if (!Array.isArray(listed)) throw new Error("expected an array");
-		return new Set(
-			listed.flatMap((entry) =>
-				typeof entry?.name === "string" && entry.name.startsWith("banned:")
-					? [entry.name.slice("banned:".length)]
-					: []
-			)
-		);
-	} catch (error) {
-		throw new Error(`Wrangler returned invalid KV key list JSON: ${error.message}`);
-	}
-}
-
-function runWrangler(args) {
-	const result = spawnSync("pnpm", ["exec", "wrangler", ...args], {
-		stdio: "inherit",
-		shell: process.platform === "win32"
-	});
-	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0) process.exit(result.status ?? 1);
 }

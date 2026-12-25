@@ -5,16 +5,9 @@ import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it } from "vitest";
 import { hashKey } from "../src/keys";
 import type { Env } from "../src/worker";
-import worker from "../src/worker";
 import { resetD1 } from "./helpers/d1";
+import { workerFetch } from "./helpers/worker";
 
-type TestFetch = (
-	request: Request,
-	env: Env,
-	ctx: ExecutionContext
-) => Promise<Response>;
-
-const workerFetch = worker.fetch as TestFetch;
 const secret = "uwu_suspended0000000000000000000000";
 
 function create(url: string): Promise<Response> {

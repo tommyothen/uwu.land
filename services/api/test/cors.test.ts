@@ -1,15 +1,7 @@
 import { createExecutionContext, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Env } from "../src/worker";
-import worker from "../src/worker";
-
-type TestFetch = (
-	request: Request,
-	env: Env,
-	ctx: ExecutionContext
-) => Promise<Response>;
-
-const workerFetch = worker.fetch as TestFetch;
+import { workerFetch } from "./helpers/worker";
 
 const devOrigin = "http://localhost:3000";
 

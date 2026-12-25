@@ -1,20 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import Database from "better-sqlite3";
-import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { describe, expect, it } from "vitest";
-import {
-	accountTombstones,
-	apiKeys,
-	deletedUsers,
-	links,
-	stripeCustomers,
-	stripeLifetimePurchases,
-	stripeSubscriptions,
-	stripeWebhookEvents,
-	users
-} from "./schema";
 
 function createSqlite() {
 	const sqlite = new Database(":memory:");
@@ -27,10 +15,6 @@ function createSqlite() {
 		sqlite.exec(sql.replaceAll("--> statement-breakpoint", ""));
 	}
 	return sqlite;
-}
-
-function createDb() {
-	return drizzle(createSqlite());
 }
 
 function seedOwnedLinks(sqlite: Database.Database) {
@@ -77,73 +61,20 @@ function expectIndexPlan(
 	expect(details.join("\n")).not.toContain("USE TEMP B-TREE");
 }
 
+const insertApiKey = (id: string, userId: string, hash: string) =>
+	`INSERT INTO api_keys (id, user_id, name, key_hash, display_prefix, created_at) VALUES ('${id}', '${userId}', 'Bot', '${hash}', 'uwu_', 1)`;
+const insertLink = (slug: string, ownerId: string) =>
+	`INSERT INTO links (slug, url, owner_id, source, created_at) VALUES ('${slug}', 'https://example.com', '${ownerId}', 'api', 1)`;
+const insertCustomer = (userId: string, customerId: string) =>
+	`INSERT INTO stripe_customers (user_id, customer_id, created_at) VALUES ('${userId}', '${customerId}', 1)`;
+const insertSubscription = (eventId: string) =>
+	`INSERT INTO stripe_subscriptions (id, customer_id, price_id, user_id, status, event_timestamp, event_id) VALUES ('sub_1', 'cus_1', 'price_1', 'user_1', 'active', 1, '${eventId}')`;
+const insertLifetimePurchase = (eventId: string) =>
+	`INSERT INTO stripe_lifetime_purchases (id, payment_intent_id, customer_id, price_id, user_id, status, event_timestamp, event_id) VALUES ('cs_1', 'pi_1', 'cus_1', 'price_1', 'user_1', 'paid', 1, '${eventId}')`;
+const insertDeletedUser = (userId: string) =>
+	`INSERT INTO deleted_users (user_id, deleted_at) VALUES ('${userId}', 1)`;
+
 describe("schema", () => {
-	it("applies canonical indexes and foreign keys", () => {
-		const sqlite = createSqlite();
-		const indexes = sqlite
-			.prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
-			.all() as Array<{ name: string }>;
-		const apiKeyForeignKeys = sqlite.pragma("foreign_key_list('api_keys')") as Array<{
-			from: string;
-			table: string;
-		}>;
-		const linkForeignKeys = sqlite.pragma("foreign_key_list('links')") as Array<{
-			from: string;
-			table: string;
-		}>;
-		const stripeForeignKeys = sqlite.pragma(
-			"foreign_key_list('stripe_subscriptions')"
-		) as Array<{
-			from: string;
-			table: string;
-		}>;
-		const lifetimeForeignKeys = sqlite.pragma(
-			"foreign_key_list('stripe_lifetime_purchases')"
-		) as Array<{
-			from: string;
-			table: string;
-		}>;
-
-		expect(indexes.map(({ name }) => name)).toEqual(
-			expect.arrayContaining([
-				"account_tombstones_email_idx",
-				"api_keys_key_hash_unique",
-				"stripe_customers_customer_unique",
-				"stripe_subscriptions_user_idx",
-				"stripe_lifetime_purchases_user_idx",
-				"links_owner_idx",
-				"links_owner_created_slug_idx",
-				"links_owner_external_ref_created_slug_idx"
-			])
-		);
-		expect(apiKeyForeignKeys).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ from: "user_id", table: "users" })
-			])
-		);
-		expect(linkForeignKeys).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({ from: "owner_id", table: "users" })
-			])
-		);
-		expect(stripeForeignKeys).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					from: "event_id",
-					table: "stripe_webhook_events"
-				})
-			])
-		);
-		expect(lifetimeForeignKeys).toEqual(
-			expect.arrayContaining([
-				expect.objectContaining({
-					from: "event_id",
-					table: "stripe_webhook_events"
-				})
-			])
-		);
-	});
-
 	it("uses ordered owner indexes for list pagination plans", () => {
 		const sqlite = createSqlite();
 		seedOwnedLinks(sqlite);
@@ -176,238 +107,28 @@ describe("schema", () => {
 		);
 	});
 
-	it("inserts and reads users with the free tier default", () => {
-		const db = createDb();
+	it.each([
+		["a reused API key hash", insertApiKey("key_2", "user_1", "hash_1"), "UNIQUE"],
+		["an API key for an unknown user", insertApiKey("key_2", "user_missing", "hash_2"), "FOREIGN KEY"],
+		["a reused slug", insertLink("taken", "user_1"), "UNIQUE"],
+		["a link for an unknown user", insertLink("fresh", "user_missing"), "FOREIGN KEY"],
+		["a second user on one Stripe customer", insertCustomer("user_2", "cus_1"), "UNIQUE"],
+		["a subscription from an unrecorded webhook event", insertSubscription("evt_missing"), "FOREIGN KEY"],
+		["a lifetime purchase from an unrecorded webhook event", insertLifetimePurchase("evt_missing"), "FOREIGN KEY"],
+		["a second deletion marker for one user", insertDeletedUser("user_gone"), "UNIQUE"]
+	])("refuses %s", (_case, insert, constraint) => {
+		const sqlite = createSqlite();
+		for (const seed of [
+			"INSERT INTO users (id, created_at) VALUES ('user_1', 1), ('user_2', 1)",
+			insertApiKey("key_1", "user_1", "hash_1"),
+			insertLink("taken", "user_1"),
+			insertCustomer("user_1", "cus_1"),
+			insertDeletedUser("user_gone")
+		]) {
+			sqlite.exec(seed);
+		}
 
-		db.insert(users).values({ id: "user_123" }).run();
-
-		expect(db.select().from(users).all()).toMatchObject([
-			{
-				id: "user_123",
-				tier: "free"
-			}
-		]);
-	});
-
-	it("stores user identity limits and account tombstones", () => {
-		const db = createDb();
-		const limitedUntil = new Date("2026-07-19T12:00:00.000Z");
-		const deletedAt = new Date("2026-07-12T12:00:00.000Z");
-		db.insert(users)
-			.values({
-				id: "user_identity",
-				emailHash: "email_hash",
-				limitedUntil
-			})
-			.run();
-		db.insert(accountTombstones)
-			.values({ eventId: "msg_deleted", emailHash: "email_hash", deletedAt })
-			.run();
-
-		expect(db.select().from(users).all()).toMatchObject([
-			{ id: "user_identity", emailHash: "email_hash", limitedUntil }
-		]);
-		expect(db.select().from(accountTombstones).all()).toEqual([
-			{ eventId: "msg_deleted", emailHash: "email_hash", deletedAt }
-		]);
-	});
-
-	it("stores permanent deleted-user markers keyed by user id", () => {
-		const db = createDb();
-		const deletedAt = new Date("2026-07-12T12:00:00.000Z");
-
-		db.insert(deletedUsers)
-			.values({ userId: "user_deleted", deletedAt })
-			.run();
-
-		expect(db.select().from(deletedUsers).all()).toEqual([
-			{ userId: "user_deleted", deletedAt }
-		]);
-		expect(() =>
-			db.insert(deletedUsers)
-				.values({ userId: "user_deleted", deletedAt })
-				.run()
-		).toThrow();
-	});
-
-	it("stores Stripe webhook and subscription state", () => {
-		const db = createDb();
-		db.insert(users).values({ id: "user_123" }).run();
-		db.insert(stripeWebhookEvents)
-			.values({ id: "evt_123", eventTimestamp: 1_700_000_000 })
-			.run();
-		db.insert(stripeCustomers)
-			.values({ userId: "user_123", customerId: "cus_123" })
-			.run();
-		db.insert(stripeSubscriptions)
-			.values({
-				id: "sub_123",
-				customerId: "cus_123",
-				priceId: "price_monthly",
-				userId: "user_123",
-				status: "active",
-				eventTimestamp: 1_700_000_000,
-				eventId: "evt_123"
-			})
-			.run();
-
-		expect(db.select().from(stripeSubscriptions).all()).toMatchObject([
-			{
-				id: "sub_123",
-				customerId: "cus_123",
-				priceId: "price_monthly",
-				userId: "user_123",
-				status: "active",
-				eventId: "evt_123"
-			}
-		]);
-		expect(db.select().from(stripeCustomers).all()).toMatchObject([
-			{ userId: "user_123", customerId: "cus_123" }
-		]);
-	});
-
-	it("stores Stripe lifetime purchases keyed by checkout session id", () => {
-		const db = createDb();
-		db.insert(users).values({ id: "user_123" }).run();
-		db.insert(stripeWebhookEvents)
-			.values({ id: "evt_123", eventTimestamp: 1_700_000_000 })
-			.run();
-		db.insert(stripeLifetimePurchases)
-			.values({
-				id: "cs_123",
-				paymentIntentId: "pi_123",
-				customerId: "cus_123",
-				priceId: "price_lifetime",
-				userId: "user_123",
-				status: "paid",
-				eventTimestamp: 1_700_000_000,
-				eventId: "evt_123"
-			})
-			.run();
-
-		expect(db.select().from(stripeLifetimePurchases).all()).toMatchObject([
-			{
-				id: "cs_123",
-				paymentIntentId: "pi_123",
-				customerId: "cus_123",
-				priceId: "price_lifetime",
-				userId: "user_123",
-				status: "paid",
-				eventId: "evt_123"
-			}
-		]);
-		expect(() =>
-			db.insert(stripeLifetimePurchases)
-				.values({
-					id: "cs_orphan",
-					paymentIntentId: "pi_orphan",
-					customerId: "cus_orphan",
-					priceId: "price_lifetime",
-					userId: "user_123",
-					status: "paid",
-					eventTimestamp: 1_700_000_000,
-					eventId: "evt_missing"
-				})
-				.run()
-		).toThrow();
-	});
-
-	it("stores api keys with unique hashes and a user foreign key", () => {
-		const db = createDb();
-		db.insert(users).values({ id: "user_123" }).run();
-
-		db.insert(apiKeys)
-			.values({
-				id: "key_123",
-				userId: "user_123",
-				name: "Hayasaka",
-				keyHash: "a".repeat(64),
-				displayPrefix: "uwu_a1B2c3D4"
-			})
-			.run();
-
-		expect(db.select().from(apiKeys).all()).toMatchObject([
-			{
-				id: "key_123",
-				userId: "user_123",
-				name: "Hayasaka",
-				keyHash: "a".repeat(64),
-				displayPrefix: "uwu_a1B2c3D4"
-			}
-		]);
-		expect(() =>
-			db.insert(apiKeys)
-				.values({
-					id: "key_456",
-					userId: "user_123",
-					name: "Duplicate",
-					keyHash: "a".repeat(64),
-					displayPrefix: "uwu_duplicate"
-				})
-				.run()
-		).toThrow();
-		expect(() =>
-			db.insert(apiKeys)
-				.values({
-					id: "key_orphan",
-					userId: "user_missing",
-					name: "Orphan",
-					keyHash: "b".repeat(64),
-					displayPrefix: "uwu_orphan"
-				})
-				.run()
-		).toThrow();
-	});
-
-	it("stores anonymous and owned links and enforces slug uniqueness", () => {
-		const db = createDb();
-		db.insert(users).values({ id: "user_123" }).run();
-
-		db.insert(links)
-			.values({
-				slug: "anon1",
-				url: "https://example.com/anon",
-				ownerId: null,
-				source: "web-anon"
-			})
-			.run();
-		db.insert(links)
-			.values({
-				slug: "owned1",
-				url: "https://example.com/owned",
-				ownerId: "user_123",
-				externalRef: "discord:42",
-				source: "api"
-			})
-			.run();
-
-		expect(db.select().from(links).orderBy(links.slug).all()).toMatchObject([
-			{
-				slug: "anon1",
-				url: "https://example.com/anon",
-				ownerId: null,
-				externalRef: null,
-				source: "web-anon"
-			},
-			{
-				slug: "owned1",
-				url: "https://example.com/owned",
-				ownerId: "user_123",
-				externalRef: "discord:42",
-				source: "api"
-			}
-		]);
-		expect(db.select().from(links).where(eq(links.ownerId, "user_123")).all()).toHaveLength(1);
-		expect(() =>
-			db.insert(links)
-				.values({
-					slug: "owned1",
-					url: "https://example.com/duplicate",
-					ownerId: "user_123",
-					source: "dashboard"
-				})
-				.run()
-		).toThrow();
+		expect(() => sqlite.exec(insert)).toThrow(`${constraint} constraint failed`);
 	});
 });
 

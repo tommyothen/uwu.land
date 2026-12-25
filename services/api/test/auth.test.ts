@@ -8,15 +8,14 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it } from "vitest";
-import { authMiddleware, resolveAuth, type TestJwks } from "../src/auth";
+import { authMiddleware, resolveAuth } from "../src/auth";
 import { insertUserUnlessDeleted } from "../src/deletion";
 import { generateApiKey, hashKey } from "../src/keys";
 import type { Env } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
+import { createJwt, testIssuer } from "./helpers/jwt";
 
 type Tier = "free" | "pro";
-
-const issuer = "https://clerk.test";
 
 async function seedUser(
 	id = "user_123",
@@ -86,76 +85,6 @@ function bearer(secret: string, url = "https://uwu.land/api/v1/me"): Request {
 	return new Request(url, {
 		headers: { authorization: `Bearer ${secret}` }
 	});
-}
-
-async function createJwt(
-	userId = "user_jwt",
-	iss = issuer,
-	kid = "test-key-1",
-	azp?: string
-): Promise<{
-	jwt: string;
-	jwks: TestJwks;
-}> {
-	const keyPair = (await crypto.subtle.generateKey(
-		{
-			name: "RSASSA-PKCS1-v1_5",
-			modulusLength: 2048,
-			publicExponent: new Uint8Array([1, 0, 1]),
-			hash: "SHA-256"
-		},
-		true,
-		["sign", "verify"]
-	)) as CryptoKeyPair;
-	const publicJwk = (await crypto.subtle.exportKey(
-		"jwk",
-		keyPair.publicKey
-	)) as JsonWebKey & { kid?: string; alg?: string; use?: string };
-	const now = Math.floor(Date.now() / 1000);
-	const header = { alg: "RS256", kid, typ: "JWT" };
-	const payload = {
-		aud: "uwu-land",
-		exp: now + 300,
-		iat: now,
-		iss,
-		nbf: now - 5,
-		sub: userId,
-		...(azp === undefined ? {} : { azp })
-	};
-	const signingInput = `${base64UrlJson(header)}.${base64UrlJson(payload)}`;
-	const signature = await crypto.subtle.sign(
-		"RSASSA-PKCS1-v1_5",
-		keyPair.privateKey,
-		new TextEncoder().encode(signingInput)
-	);
-	return {
-		jwt: `${signingInput}.${base64Url(new Uint8Array(signature))}`,
-		jwks: {
-			keys: [
-				{
-					...publicJwk,
-					alg: "RS256",
-					kid,
-					use: "sig"
-				}
-			]
-		}
-	};
-}
-
-function base64UrlJson(value: unknown): string {
-	return base64Url(new TextEncoder().encode(JSON.stringify(value)));
-}
-
-function base64Url(bytes: Uint8Array): string {
-	let binary = "";
-	for (const byte of bytes) {
-		binary += String.fromCharCode(byte);
-	}
-	return btoa(binary)
-		.replaceAll("+", "-")
-		.replaceAll("/", "_")
-		.replaceAll("=", "");
 }
 
 describe("API key helpers", () => {
@@ -270,7 +199,7 @@ describe("auth middleware", () => {
 		const ctx = createExecutionContext();
 
 		const auth = await resolveAuth(bearer(jwt), env as Env, ctx, {
-			clerkIssuer: issuer,
+			clerkIssuer: testIssuer,
 			jwks
 		});
 
@@ -299,7 +228,7 @@ describe("auth middleware", () => {
 			bearer(jwt),
 			recordingEnv(statements),
 			createExecutionContext(),
-			{ clerkIssuer: issuer, jwks }
+			{ clerkIssuer: testIssuer, jwks }
 		);
 
 		expect(auth).toMatchObject({
@@ -330,7 +259,7 @@ describe("auth middleware", () => {
 			bearer(jwt),
 			env as Env,
 			createExecutionContext(),
-			{ clerkIssuer: issuer, jwks }
+			{ clerkIssuer: testIssuer, jwks }
 		);
 
 		expect(viaKey).toMatchObject({ kind: "key", suspended: true });
@@ -346,7 +275,7 @@ describe("auth middleware", () => {
 
 		await expect(
 			resolveAuth(bearer(jwt), env as Env, createExecutionContext(), {
-				clerkIssuer: issuer,
+				clerkIssuer: testIssuer,
 				jwks
 			})
 		).rejects.toThrow("Unauthorized");
@@ -475,7 +404,7 @@ describe("auth middleware", () => {
 	it("accepts a session JWT whose azp is an authorized party", async () => {
 		const { jwt, jwks } = await createJwt(
 			"user_azp_ok",
-			issuer,
+			testIssuer,
 			"test-key-1",
 			"https://app.uwu.land"
 		);
@@ -484,7 +413,7 @@ describe("auth middleware", () => {
 			bearer(jwt),
 			withAuthorizedParties("https://app.uwu.land,http://localhost:3000"),
 			createExecutionContext(),
-			{ clerkIssuer: issuer, jwks }
+			{ clerkIssuer: testIssuer, jwks }
 		);
 
 		expect(auth).toMatchObject({ kind: "session", userId: "user_azp_ok" });
@@ -493,7 +422,7 @@ describe("auth middleware", () => {
 	it("rejects a session JWT minted for a different authorized party", async () => {
 		const { jwt, jwks } = await createJwt(
 			"user_azp_other_app",
-			issuer,
+			testIssuer,
 			"test-key-1",
 			"https://other-app.example"
 		);
@@ -503,7 +432,7 @@ describe("auth middleware", () => {
 				bearer(jwt),
 				withAuthorizedParties("https://app.uwu.land"),
 				createExecutionContext(),
-				{ clerkIssuer: issuer, jwks }
+				{ clerkIssuer: testIssuer, jwks }
 			)
 		).rejects.toThrow("Unauthorized");
 		expect(await drizzle(env.DB).select().from(users).all()).toEqual([]);
@@ -516,7 +445,7 @@ describe("auth middleware", () => {
 			bearer(jwt),
 			withAuthorizedParties(""),
 			createExecutionContext(),
-			{ clerkIssuer: issuer, jwks }
+			{ clerkIssuer: testIssuer, jwks }
 		);
 
 		expect(auth).toMatchObject({ kind: "session", userId: "user_azp_off" });
@@ -526,7 +455,7 @@ describe("auth middleware", () => {
 		const app = new Hono<{ Bindings: Env }>();
 		app.use(
 			"/protected",
-			authMiddleware({ clerkIssuer: issuer, jwks: { keys: [] } })
+			authMiddleware({ clerkIssuer: testIssuer, jwks: { keys: [] } })
 		);
 		app.get("/protected", (c) => c.json({ ok: true }));
 
@@ -547,7 +476,7 @@ describe("auth middleware", () => {
 		const app = new Hono<{ Bindings: Env }>();
 		app.use(
 			"/protected",
-			authMiddleware({ clerkIssuer: issuer, jwks: { keys: [] } })
+			authMiddleware({ clerkIssuer: testIssuer, jwks: { keys: [] } })
 		);
 		app.get("/protected", (c) => c.json({ ok: true }));
 

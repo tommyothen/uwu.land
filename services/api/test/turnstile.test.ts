@@ -5,16 +5,8 @@ import { drizzle } from "drizzle-orm/d1";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashKey } from "../src/keys";
 import type { Env } from "../src/worker";
-import worker from "../src/worker";
 import { resetD1 } from "./helpers/d1";
-
-type TestFetch = (
-	request: Request,
-	env: Env,
-	ctx: ExecutionContext
-) => Promise<Response>;
-
-const workerFetch = worker.fetch as TestFetch;
+import { workerFetch } from "./helpers/worker";
 
 // Cloudflare's documented always-pass test secret; siteverify is stubbed anyway.
 const SECRET = "1x0000000000000000000000000000000AA";

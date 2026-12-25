@@ -14,89 +14,13 @@ import {
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { TestJwks } from "../src/auth";
 import { hashKey } from "../src/keys";
 import type { Env } from "../src/worker";
 import { createWorker } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
-
-type TestFetch = (
-	request: Request,
-	env: Env,
-	ctx: ExecutionContext
-) => Promise<Response>;
-
-const issuer = "https://clerk.test";
-
-async function clearKv(namespace: KVNamespace): Promise<void> {
-	const list = await namespace.list();
-	await Promise.all(list.keys.map((key) => namespace.delete(key.name)));
-}
-
-async function createJwt(userId = "user_session"): Promise<{
-	jwt: string;
-	jwks: TestJwks;
-}> {
-	const keyPair = (await crypto.subtle.generateKey(
-		{
-			name: "RSASSA-PKCS1-v1_5",
-			modulusLength: 2048,
-			publicExponent: new Uint8Array([1, 0, 1]),
-			hash: "SHA-256"
-		},
-		true,
-		["sign", "verify"]
-	)) as CryptoKeyPair;
-	const kid = "test-key-1";
-	const publicJwk = (await crypto.subtle.exportKey(
-		"jwk",
-		keyPair.publicKey
-	)) as JsonWebKey & { kid?: string; alg?: string; use?: string };
-	const now = Math.floor(Date.now() / 1000);
-	const header = { alg: "RS256", kid, typ: "JWT" };
-	const payload = {
-		aud: "uwu-land",
-		exp: now + 300,
-		iat: now,
-		iss: issuer,
-		nbf: now - 5,
-		sub: userId
-	};
-	const signingInput = `${base64UrlJson(header)}.${base64UrlJson(payload)}`;
-	const signature = await crypto.subtle.sign(
-		"RSASSA-PKCS1-v1_5",
-		keyPair.privateKey,
-		new TextEncoder().encode(signingInput)
-	);
-	return {
-		jwt: `${signingInput}.${base64Url(new Uint8Array(signature))}`,
-		jwks: {
-			keys: [
-				{
-					...publicJwk,
-					alg: "RS256",
-					kid,
-					use: "sig"
-				}
-			]
-		}
-	};
-}
-
-function base64UrlJson(value: unknown): string {
-	return base64Url(new TextEncoder().encode(JSON.stringify(value)));
-}
-
-function base64Url(bytes: Uint8Array): string {
-	let binary = "";
-	for (const byte of bytes) {
-		binary += String.fromCharCode(byte);
-	}
-	return btoa(binary)
-		.replaceAll("+", "-")
-		.replaceAll("/", "_")
-		.replaceAll("=", "");
-}
+import { createJwt, testIssuer } from "./helpers/jwt";
+import { clearKv } from "./helpers/kv";
+import type { TestFetch } from "./helpers/worker";
 
 function request(
 	path: string,
@@ -120,7 +44,7 @@ async function sessionFetch(userId = "user_session"): Promise<{
 	jwt: string;
 }> {
 	const { jwt, jwks } = await createJwt(userId);
-	const worker = createWorker({ auth: { clerkIssuer: issuer, jwks } });
+	const worker = createWorker({ auth: { clerkIssuer: testIssuer, jwks } });
 	return { fetch: worker.fetch as TestFetch, jwt };
 }
 
