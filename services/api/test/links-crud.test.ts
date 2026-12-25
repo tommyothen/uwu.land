@@ -511,16 +511,22 @@ describe("owned links CRUD", () => {
 		const statements: string[] = [];
 		const countingEnv = observeD1((query) => statements.push(query));
 
-		await sessionFetch(authedRequest("/api/v1/me", jwt), countingEnv, createExecutionContext());
+		const me = await sessionFetch(
+			authedRequest("/api/v1/me", jwt),
+			countingEnv,
+			createExecutionContext()
+		);
+		expect(me.status).toBe(200);
 		expect(statements).toHaveLength(2);
 
 		statements.length = 0;
 		// The slug's Durable Object adds two more to publish the link.
-		await sessionFetch(
+		const created = await sessionFetch(
 			jsonRequest("/api/v1/links", { url: "https://example.com/counted" }, jwt),
 			countingEnv,
 			createExecutionContext()
 		);
+		expect(created.status).toBe(201);
 		expect(statements).toHaveLength(2);
 	});
 
