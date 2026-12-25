@@ -13,7 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@clerk/react-router": "^3.5.8",
+    "@clerk/react-router": "^3.7.24",
     "@fontsource-variable/bricolage-grotesque": "^5.2.10",
     "@fontsource-variable/instrument-sans": "^5.2.8",
     "@fontsource/space-mono": "^5.2.9",
