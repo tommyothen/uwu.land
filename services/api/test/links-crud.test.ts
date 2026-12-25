@@ -6,12 +6,13 @@ import {
 import { apiKeys, links, slugTombstones, users } from "@uwu/db/schema";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { hashKey } from "../src/keys";
 import { markDomainLinksForDeletion, reconcilePendingLinks } from "../src/link-reconciliation";
 import type { Env } from "../src/worker";
 import { createWorker } from "../src/worker";
-import { resetD1 } from "./helpers/d1";
+import { observeD1, resetD1 } from "./helpers/d1";
+import { createJwt, testIssuer } from "./helpers/jwt";
 import { clearKv } from "./helpers/kv";
 import { type TestFetch, workerFetch } from "./helpers/worker";
 
@@ -419,8 +420,8 @@ describe("owned links CRUD", () => {
 		);
 		await expect(owned.json()).resolves.toMatchObject({ slug: "fresh1" });
 
-		// The anonymous generator only checks KV, so this exercises the
-		// migration 0010 trigger and the anonymous unique-violation retry.
+		// Both generators only check KV, so each create above and below leans on
+		// the migration 0010 trigger and its own unique-violation retry.
 		const anonymous = await generatingFetch(
 			new Request("https://uwu.land/api/v1/links", {
 				method: "POST",
@@ -431,6 +432,96 @@ describe("owned links CRUD", () => {
 			createExecutionContext()
 		);
 		await expect(anonymous.json()).resolves.toMatchObject({ slug: "fresh2" });
+	});
+
+	it("treats a slug held only by an unpublished D1 row as taken", async () => {
+		const secret = await seedApiKey();
+		await drizzle(env.DB)
+			.insert(links)
+			.values({
+				slug: "held",
+				url: "https://example.com/held",
+				source: "api",
+				lifecycleState: "pending_publish"
+			})
+			.run();
+		const ids = ["held", "free1"];
+		const generatingFetch = createWorker({
+			generateId: () => ids.shift() ?? "spare"
+		}).fetch as TestFetch;
+
+		const custom = await generatingFetch(
+			jsonRequest("/api/v1/links", { url: "https://example.com/new", slug: "held" }, secret),
+			env,
+			createExecutionContext()
+		);
+		expect(custom.status).toBe(409);
+		await expect(custom.json()).resolves.toMatchObject({ code: "slug_taken" });
+
+		const random = await generatingFetch(
+			jsonRequest("/api/v1/links", { url: "https://example.com/new" }, secret),
+			env,
+			createExecutionContext()
+		);
+		expect(random.status).toBe(201);
+		await expect(random.json()).resolves.toMatchObject({ slug: "free1" });
+	});
+
+	it.each([
+		["custom", { url: "https://example.com/down", slug: "down" }],
+		["random", { url: "https://example.com/down" }]
+	])("answers 500, not 409, when D1 fails a %s slug insert", async (_kind, body) => {
+		const secret = await seedApiKey();
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+		const failingEnv = observeD1((query) => {
+			if (/^insert into "links"/i.test(query)) {
+				throw new Error("D1_ERROR: storage timed out");
+			}
+		});
+
+		const response = await workerFetch(
+			jsonRequest("/api/v1/links", body, secret),
+			failingEnv,
+			createExecutionContext()
+		);
+		logged.mockRestore();
+
+		expect(response.status).toBe(500);
+	});
+
+	it("gives a custom slug to exactly one of two concurrent creates", async () => {
+		const secret = await seedApiKey();
+		const create = (path: string) =>
+			workerFetch(
+				jsonRequest("/api/v1/links", { url: `https://example.com/${path}`, slug: "race" }, secret),
+				env,
+				createExecutionContext()
+			);
+
+		const responses = await Promise.all([create("first"), create("second")]);
+
+		expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
+	});
+
+	it("spends two D1 statements on /me and two on a signed-in create", async () => {
+		const { jwt, jwks } = await createJwt("user_owner");
+		await drizzle(env.DB).insert(users).values({ id: "user_owner" }).run();
+		const sessionFetch = createWorker({ auth: { clerkIssuer: testIssuer, jwks } })
+			.fetch as TestFetch;
+		const statements: string[] = [];
+		const countingEnv = observeD1((query) => statements.push(query));
+
+		await sessionFetch(authedRequest("/api/v1/me", jwt), countingEnv, createExecutionContext());
+		expect(statements).toHaveLength(2);
+
+		statements.length = 0;
+		// The slug's Durable Object adds two more to publish the link.
+		await sessionFetch(
+			jsonRequest("/api/v1/links", { url: "https://example.com/counted" }, jwt),
+			countingEnv,
+			createExecutionContext()
+		);
+		expect(statements).toHaveLength(2);
 	});
 
 	it("returns the authenticated user tier and limits from /me", async () => {

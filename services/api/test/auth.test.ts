@@ -12,7 +12,7 @@ import { authMiddleware, resolveAuth } from "../src/auth";
 import { insertUserUnlessDeleted } from "../src/deletion";
 import { generateApiKey, hashKey } from "../src/keys";
 import type { Env } from "../src/worker";
-import { resetD1 } from "./helpers/d1";
+import { observeD1, resetD1 } from "./helpers/d1";
 import { createJwt, testIssuer } from "./helpers/jwt";
 
 type Tier = "free" | "pro";
@@ -60,25 +60,6 @@ function withAuthorizedParties(value: string): Env {
 		...(env as Env),
 		CLERK_AUTHORIZED_PARTIES: value
 	} as unknown as Env;
-}
-
-// Records every SQL statement the request issues, so a test can assert the
-// session path stays at one read rather than counting round-trips indirectly.
-function recordingEnv(statements: string[]): Env {
-	const db = env.DB;
-	const recorded = new Proxy(db, {
-		get(target, property, receiver) {
-			if (property === "prepare") {
-				return (query: string) => {
-					statements.push(query);
-					return db.prepare(query);
-				};
-			}
-			const value = Reflect.get(target, property, receiver);
-			return typeof value === "function" ? value.bind(target) : value;
-		}
-	});
-	return { ...(env as Env), DB: recorded } as unknown as Env;
 }
 
 function bearer(secret: string, url = "https://uwu.land/api/v1/me"): Request {
@@ -226,7 +207,7 @@ describe("auth middleware", () => {
 
 		const auth = await resolveAuth(
 			bearer(jwt),
-			recordingEnv(statements),
+			observeD1((query) => statements.push(query)),
 			createExecutionContext(),
 			{ clerkIssuer: testIssuer, jwks }
 		);

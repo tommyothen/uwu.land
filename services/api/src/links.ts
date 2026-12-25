@@ -1,4 +1,4 @@
-import { apiKeys, links as linksTable, slugTombstones } from "@uwu/db/schema";
+import { links as linksTable } from "@uwu/db/schema";
 import {
 	ANON_KEYLESS_CREATE_PER_DAY,
 	type CreateLinkResponse,
@@ -6,11 +6,11 @@ import {
 	type ListLinksResponse,
 	TIERS
 } from "@uwu/shared";
-import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
+import { and, desc, eq, lt, or } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import type { Context } from "hono";
 import { getDomain } from "tldts";
-import { z } from "zod";
+import * as z from "zod";
 import { ipKey, isIpBlocked, recordBannedAttempt } from "./abuse";
 import { isAccountOnlyDestination } from "./account-only";
 import {
@@ -36,7 +36,6 @@ import {
 	type IdGenerator,
 	isReservedSlug,
 	isValidCustomSlug,
-	randomSlug,
 	SLUG_RE
 } from "./slugs";
 import { anonymousTier } from "./turnstile";
@@ -52,6 +51,7 @@ const createLinkSchema = z.object({
 const CREATE_WINDOW_SECONDS = 86_400;
 const LIST_PAGE_SIZE = 25;
 const ANON_CREATE_ATTEMPTS = 3;
+const RANDOM_SLUG_ATTEMPTS = 20;
 const MAX_HOST_LABELS = 10;
 const ANON_DOMAIN_CREATES_PER_DAY = 10;
 
@@ -60,6 +60,7 @@ type AuthenticatedPrincipal = Extract<
 	{ kind: "key" | "session" }
 >;
 type LinkRow = typeof linksTable.$inferSelect;
+type NewLink = typeof linksTable.$inferInsert;
 
 export interface LinkHandlersOptions {
 	generateId?: IdGenerator;
@@ -214,39 +215,22 @@ export async function createLink(
 		return anonymousLink(c.env, destination, options.generateId);
 	}
 
-	const db = drizzle(c.env.DB);
+	const link: Omit<NewLink, "slug"> = {
+		url: destination.toString(),
+		ownerId: auth.userId,
+		externalRef: parsed.data.external_ref ?? null,
+		source: sourceForAuth(auth),
+		lifecycleState: "pending_publish"
+	};
 	const slug =
 		parsed.data.slug === undefined
-			? await generateAvailableSlug(c.env, db, options.generateId)
-			: await availableCustomSlug(c.env, db, parsed.data.slug);
-	if (slug instanceof Response) {
-		return slug;
-	}
-
-	try {
-		await db
-			.insert(linksTable)
-			.values({
-				slug,
-				url: destination.toString(),
-				ownerId: auth.userId,
-				externalRef: parsed.data.external_ref ?? null,
-				source: sourceForAuth(auth),
-				lifecycleState: "pending_publish"
-			})
-			.run();
-	} catch (error) {
-		// Only a lost race for the slug is the caller's problem; anything else
-		// (a D1 outage, say) is ours and must not read as a taken slug.
-		if (!isUniqueViolation(error)) {
-			throw error;
-		}
+			? await insertWithRandomSlug(c.env, link, options.generateId)
+			: await insertWithCustomSlug(c.env, link, parsed.data.slug);
+	if (slug === null) {
 		return errorResponse(409, "slug_taken", "Slug is already taken.");
 	}
 
-	const row = await findLink(c.env.DB, slug);
-	if (row === null) throw new Error("Created link disappeared");
-	try { await reconcileLink(c.env, row); } catch { return publicationPending(); }
+	try { await reconcileLink(c.env, { slug }); } catch { return publicationPending(); }
 	return createdLinkResponse(slug, destination.toString());
 }
 
@@ -341,24 +325,30 @@ export async function deleteLink(
 		return errorResponse(404, "not_found", "Link not found.");
 	}
 
-	const row = await findLink(c.env.DB, slug);
-	if (row === null) {
-		return errorResponse(404, "not_found", "Link not found.");
-	}
-	if (row.ownerId !== auth.userId) {
-		return errorResponse(403, "forbidden", "Link belongs to another user.");
-	}
-
 	// The links_tombstone_on_delete trigger (migration 0010) tombstones the slug
 	// when reconciliation removes the row; until then the row itself holds it.
-	await drizzle(c.env.DB)
+	const [marked] = await drizzle(c.env.DB)
 		.update(linksTable)
 		.set({ lifecycleState: "pending_delete" })
-		.where(eq(linksTable.slug, slug))
-		.run();
-	const pending = { ...row, lifecycleState: "pending_delete" as const };
-	try { await reconcileLink(c.env, pending); } catch { /* scheduled reconciliation owns the retry */ }
+		.where(and(eq(linksTable.slug, slug), eq(linksTable.ownerId, auth.userId)))
+		.returning({ slug: linksTable.slug })
+		.all();
+	if (marked === undefined) {
+		return (await findLink(c.env.DB, slug)) === null
+			? errorResponse(404, "not_found", "Link not found.")
+			: errorResponse(403, "forbidden", "Link belongs to another user.");
+	}
+
+	try { await reconcileLink(c.env, marked); } catch { /* scheduled reconciliation owns the retry */ }
 	return new Response(null, { status: 204 });
+}
+
+/** The row `me` selects. SQLite has no booleans, so EXISTS comes back as 0 or 1. */
+interface AccountSummary {
+	active_api_keys: number;
+	has_customer: 0 | 1;
+	lifetime_price_id: string | null;
+	subscription_price_id: string | null;
 }
 
 export async function me(
@@ -374,46 +364,56 @@ export async function me(
 	const [lifetimePriceId, lifetimeLaunchPriceId] = configuredLifetimePriceIds(
 		c.env
 	);
-	const [createUsage, activeApiKeys, billingCustomer, lifetimeRow, subRow] =
-		await Promise.all([
-			limiter.usage(scopeKey(c, auth)),
-			drizzle(c.env.DB)
-				.select({ id: apiKeys.id })
-				.from(apiKeys)
-				.where(and(eq(apiKeys.userId, auth.userId), isNull(apiKeys.revokedAt)))
-				.all(),
-			auth.kind === "session"
-				? c.env.DB.prepare(
-						"SELECT 1 FROM stripe_customers WHERE user_id = ? LIMIT 1"
-					)
-						.bind(auth.userId)
-						.first()
-				: Promise.resolve(null),
-			c.env.DB.prepare(
-				"SELECT price_id FROM stripe_lifetime_purchases WHERE user_id = ? AND status = 'paid' AND price_id IN (?, ?) LIMIT 1"
+	const [createUsage, account] = await Promise.all([
+		limiter.usage(scopeKey(c, auth)),
+		c.env.DB.prepare(
+			`SELECT
+				(
+					SELECT count(*) FROM api_keys
+					WHERE user_id = ?1 AND revoked_at IS NULL
+				) AS active_api_keys,
+				EXISTS (
+					SELECT 1 FROM stripe_customers
+					WHERE user_id = ?1
+				) AS has_customer,
+				(
+					SELECT price_id FROM stripe_lifetime_purchases
+					WHERE user_id = ?1 AND status = 'paid' AND price_id IN (?2, ?3)
+					LIMIT 1
+				) AS lifetime_price_id,
+				(
+					SELECT price_id FROM stripe_subscriptions
+					WHERE user_id = ?1 AND status IN (${ENTITLING_STATUS_SQL}) AND price_id IN (?4, ?5)
+					LIMIT 1
+				) AS subscription_price_id`
+		)
+			.bind(
+				auth.userId,
+				lifetimePriceId,
+				lifetimeLaunchPriceId,
+				monthlyPriceId,
+				yearlyPriceId
 			)
-				.bind(auth.userId, lifetimePriceId, lifetimeLaunchPriceId)
-				.first(),
-			c.env.DB.prepare(
-				`SELECT price_id FROM stripe_subscriptions WHERE user_id = ? AND status IN (${ENTITLING_STATUS_SQL}) AND price_id IN (?, ?) LIMIT 1`
-			)
-				.bind(auth.userId, monthlyPriceId, yearlyPriceId)
-				.first<{ price_id: string }>()
-		]);
+			.first<AccountSummary>()
+	]);
+	if (account === null) {
+		throw new Error("Account summary query returned no row");
+	}
 
 	const plan =
-		lifetimeRow !== null
+		account.lifetime_price_id !== null
 			? ("lifetime" as const)
-			: subRow === null
+			: account.subscription_price_id === null
 				? null
-				: subRow.price_id === yearlyPriceId
+				: account.subscription_price_id === yearlyPriceId
 					? ("yearly" as const)
 					: ("monthly" as const);
 
 	return Response.json({
 		user_id: auth.userId,
 		tier: auth.tier,
-		hasBillingHistory: billingCustomer !== null,
+		// API keys never see billing history.
+		hasBillingHistory: auth.kind === "session" && account.has_customer === 1,
 		plan,
 		limits: {
 			...TIERS[auth.tier],
@@ -421,7 +421,7 @@ export async function me(
 		},
 		usage: {
 			createdToday: createUsage?.count ?? 0,
-			apiKeys: activeApiKeys.length,
+			apiKeys: account.active_api_keys,
 			resetAt:
 				createUsage === null ? null : new Date(createUsage.resetAt).toISOString()
 		}
@@ -603,9 +603,7 @@ async function anonymousLink(
 			continue;
 		}
 
-		const row = await findLink(env.DB, slug);
-		if (row === null) throw new Error("Created link disappeared");
-		try { await reconcileLink(env, row); } catch { return publicationPending(); }
+		try { await reconcileLink(env, { slug }); } catch { return publicationPending(); }
 		return createdLinkResponse(slug, destination.toString());
 	}
 
@@ -682,26 +680,45 @@ function customSlugError(slug: string): Response | null {
 	return null;
 }
 
-async function availableCustomSlug(
-	env: Env,
-	db: ReturnType<typeof drizzle>,
-	slug: string
-): Promise<string | Response> {
-	if (await slugExists(env, db, slug)) {
-		return errorResponse(409, "slug_taken", "Slug is already taken.");
+/**
+ * Inserts an owned link and reports whether the slug was free. The insert is
+ * the check: the primary key rejects a slug any row holds, and the
+ * links_reject_tombstoned_slug trigger (migration 0010) rejects a deleted one
+ * with the same unique violation. Anything else (a D1 outage, say) is ours and
+ * must not read as a taken slug, so it throws.
+ */
+async function insertOwnedLink(env: Env, link: NewLink): Promise<boolean> {
+	try {
+		await drizzle(env.DB).insert(linksTable).values(link).run();
+		return true;
+	} catch (error) {
+		if (!isUniqueViolation(error)) {
+			throw error;
+		}
+		return false;
 	}
-	return slug;
 }
 
-async function generateAvailableSlug(
+/** Returns null when the slug is taken. The KV read covers slugs from before D1. */
+async function insertWithCustomSlug(
 	env: Env,
-	db: ReturnType<typeof drizzle>,
-	generateId: IdGenerator = randomSlug,
-	maxAttempts = 20
+	link: Omit<NewLink, "slug">,
+	slug: string
+): Promise<string | null> {
+	if ((await env.UWU.get(slug)) !== null) {
+		return null;
+	}
+	return (await insertOwnedLink(env, { ...link, slug })) ? slug : null;
+}
+
+async function insertWithRandomSlug(
+	env: Env,
+	link: Omit<NewLink, "slug">,
+	generateId?: IdGenerator
 ): Promise<string> {
-	for (let attempt = 0; attempt < maxAttempts; attempt++) {
-		const slug = generateId();
-		if (!isReservedSlug(slug) && !(await slugExists(env, db, slug))) {
+	for (let attempt = 0; attempt < RANDOM_SLUG_ATTEMPTS; attempt++) {
+		const slug = await generateSlug(env.UWU, generateId);
+		if (await insertOwnedLink(env, { ...link, slug })) {
 			return slug;
 		}
 	}
@@ -709,36 +726,8 @@ async function generateAvailableSlug(
 	throw new Error("Unable to generate a unique slug");
 }
 
-/** Taken means KV still serves it, a D1 row holds it, or it was ever deleted. */
-async function slugExists(
-	env: Env,
-	db: ReturnType<typeof drizzle>,
-	slug: string
-): Promise<boolean> {
-	if ((await env.UWU.get(slug)) !== null) {
-		return true;
-	}
-	if ((await findLinkRow(db, slug)) !== null) {
-		return true;
-	}
-	const [tombstone] = await db
-		.select({ slug: slugTombstones.slug })
-		.from(slugTombstones)
-		.where(eq(slugTombstones.slug, slug))
-		.limit(1)
-		.all();
-	return tombstone !== undefined;
-}
-
 async function findLink(dbBinding: D1Database, slug: string): Promise<LinkRow | null> {
-	return findLinkRow(drizzle(dbBinding), slug);
-}
-
-async function findLinkRow(
-	db: ReturnType<typeof drizzle>,
-	slug: string
-): Promise<LinkRow | null> {
-	const [row] = await db
+	const [row] = await drizzle(dbBinding)
 		.select()
 		.from(linksTable)
 		.where(eq(linksTable.slug, slug))
