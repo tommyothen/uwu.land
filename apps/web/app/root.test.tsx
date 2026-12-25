@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ThemeToggle } from "@/components/theme-toggle";
 import App, { Layout } from "./root";
 
 vi.mock("@clerk/react-router", () => ({
@@ -43,6 +44,66 @@ describe("root layout", () => {
 			</Layout>
 		);
 		expect(getByText("hello")).toBeInTheDocument();
+	});
+});
+
+describe("theme script", () => {
+	const stored = new Map<string, string>();
+	const listen = vi.spyOn(document, "addEventListener");
+
+	/** Renders the toggle in the layout, then runs the inline script as a browser would. */
+	function loadPage(systemDark: boolean) {
+		vi.stubGlobal("matchMedia", () => ({ matches: systemDark }));
+		render(
+			<Layout>
+				<ThemeToggle />
+			</Layout>
+		);
+		listen.mockClear();
+		new Function(document.head.querySelector("script")?.textContent ?? "")();
+	}
+
+	beforeEach(() => {
+		stored.clear();
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => stored.get(key) ?? null,
+			setItem: (key: string, value: string) => stored.set(key, value)
+		});
+	});
+
+	afterEach(() => {
+		for (const [type, listener] of listen.mock.calls) {
+			document.removeEventListener(type, listener);
+		}
+		document.documentElement.classList.remove("dark");
+		vi.unstubAllGlobals();
+	});
+
+	it("prefers a stored theme over the system preference", () => {
+		stored.set("uwu-theme", "light");
+		loadPage(true);
+		expect(document.documentElement).not.toHaveClass("dark");
+	});
+
+	it("follows the system preference, then switches and saves on click", () => {
+		loadPage(true);
+		expect(document.documentElement).toHaveClass("dark");
+
+		const toggle = screen.getByRole("button", { name: "Toggle dark mode" });
+		fireEvent.click(toggle);
+		expect(document.documentElement).not.toHaveClass("dark");
+		expect(stored.get("uwu-theme")).toBe("light");
+
+		fireEvent.click(toggle);
+		expect(document.documentElement).toHaveClass("dark");
+		expect(stored.get("uwu-theme")).toBe("dark");
+	});
+
+	it("still switches when storage is blocked", () => {
+		vi.stubGlobal("localStorage", undefined);
+		loadPage(false);
+		fireEvent.click(screen.getByRole("button", { name: "Toggle dark mode" }));
+		expect(document.documentElement).toHaveClass("dark");
 	});
 });
 
