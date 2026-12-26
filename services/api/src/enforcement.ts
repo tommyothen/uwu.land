@@ -89,7 +89,10 @@ export class Enforcement extends DurableObject<Cloudflare.Env> {
 			next.count,
 			next.resetAt
 		);
-		await this.scheduleCleanup(now);
+		// Incrementing a live window leaves its expiry unchanged.
+		if (current === null || current.resetAt !== this.#scheduledAlarm) {
+			await this.scheduleCleanup(now);
+		}
 		return { allowed: true };
 	}
 
