@@ -6,7 +6,7 @@ import {
 	type ListLinksResponse,
 	TIERS
 } from "@uwu/shared";
-import { and, desc, eq, lt, or } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import type { Context } from "hono";
 import { getDomain } from "tldts";
@@ -255,16 +255,10 @@ export async function listLinks(
 		conditions.push(eq(linksTable.externalRef, externalRef));
 	}
 	if (cursor !== null) {
-		const cursorCondition = or(
-			lt(linksTable.createdAt, cursor.createdAt),
-			and(
-				eq(linksTable.createdAt, cursor.createdAt),
-				lt(linksTable.slug, cursor.slug)
-			)
+		const createdAt = sql.param(cursor.createdAt, linksTable.createdAt);
+		conditions.push(
+			sql`(${linksTable.createdAt}, ${linksTable.slug}) < (${createdAt}, ${cursor.slug})`
 		);
-		if (cursorCondition !== undefined) {
-			conditions.push(cursorCondition);
-		}
 	}
 
 	const rows = await db
