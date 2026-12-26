@@ -118,17 +118,25 @@ async function findClerkUser(email, clerkKey) {
 		console.error(`Clerk lookup failed with status ${response.status}.`);
 		process.exit(1);
 	}
-	const users = await response.json();
-	if (!Array.isArray(users) || users.length === 0) {
-		return null;
-	}
+	return selectClerkUser(await response.json(), email);
+}
+
+export function selectClerkUser(users, email) {
+	if (!Array.isArray(users)) throw new Error("Invalid Clerk user list.");
+	if (users.length === 0) return null;
 	if (users.length > 1) {
-		console.error(
-			`Clerk returned ${users.length} users for this address. Resolve which one the request is about in the Clerk dashboard, then export manually.`
-		);
-		process.exit(1);
+		throw new Error("Multiple Clerk users found. Resolve the account manually.");
 	}
-	return users[0];
+	const [user] = users;
+	// The abuse-prevention hash merges aliases and cannot establish ownership.
+	if (!isClerkUserId(user?.id) || !Array.isArray(user.email_addresses) ||
+		!user.email_addresses.some((address) =>
+			typeof address?.email_address === "string" &&
+			address.email_address.toLowerCase() === email.toLowerCase()
+		)) {
+		throw new Error("Invalid or mismatched Clerk user.");
+	}
+	return user;
 }
 
 async function fetchStripe(path, stripeKey) {
@@ -142,14 +150,13 @@ async function fetchStripe(path, stripeKey) {
 	return response.json();
 }
 
-// Stripe list endpoints return at most 100 rows per call; walk every page so
-// long billing histories export in full. fetchPage is injectable for tests.
 export async function fetchAllStripeInvoices(
 	customerId,
 	stripeKey,
 	fetchPage = fetchStripe
 ) {
 	const invoices = [];
+	const seen = new Set();
 	let startingAfter = null;
 	for (;;) {
 		const cursor =
@@ -160,19 +167,23 @@ export async function fetchAllStripeInvoices(
 			`invoices?customer=${customerId}&limit=100${cursor}`,
 			stripeKey
 		);
-		const data = Array.isArray(page.data) ? page.data : [];
-		invoices.push(...data);
-		const last = data.at(-1);
-		if (page.has_more !== true || last === undefined) {
-			return invoices;
+		if (!Array.isArray(page?.data) || typeof page.has_more !== "boolean" ||
+			(page.has_more && page.data.length === 0)) {
+			throw new Error("Invalid Stripe invoice page.");
 		}
-		startingAfter = last.id;
+		for (const invoice of page.data) {
+			if (typeof invoice?.id !== "string" || !invoice.id.trim() ||
+				invoice.customer !== customerId || seen.has(invoice.id)) {
+				throw new Error("Invalid or repeated Stripe invoice.");
+			}
+			seen.add(invoice.id);
+			invoices.push(invoice);
+		}
+		if (!page.has_more) return invoices;
+		startingAfter = page.data.at(-1).id;
 	}
 }
 
-// Explains why the Stripe half of a billing export cannot be fetched, in
-// requester-safe wording. An empty array means the fetch can (or need not)
-// happen. Exported so the node-tests can pin the reasons and their copy.
 export function billingIncompleteReasons(customerId, stripeKey) {
 	if (customerId === null) {
 		return [];
@@ -229,18 +240,15 @@ async function buildBilling(userId) {
 		return { billing, incompleteReasons };
 	}
 	console.error("Fetching billing data from Stripe…");
-	billing.stripe_customer = await fetchStripe(`customers/${customerId}`, stripeKey);
+	const customer = await fetchStripe(`customers/${customerId}`, stripeKey);
+	if (customer?.id !== customerId) throw new Error("Invalid Stripe customer.");
+	billing.stripe_customer = customer;
 	billing.stripe_invoices = await fetchAllStripeInvoices(customerId, stripeKey);
 	return { billing, incompleteReasons: [] };
 }
 
 async function buildAccountExport(email, clerkUser) {
 	const userId = clerkUser.id;
-	if (!isClerkUserId(userId)) {
-		console.error(`Clerk returned an unexpected user id: ${userId}`);
-		process.exit(1);
-	}
-
 	console.error("Reading the database…");
 	const accountRows = d1Rows(
 		`SELECT id, tier, created_at, email_hash, limited_until FROM users WHERE id = '${userId}'`
