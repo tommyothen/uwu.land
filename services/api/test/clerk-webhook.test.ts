@@ -417,6 +417,56 @@ describe("Clerk user webhook", () => {
 		).toEqual([{ id: "msg_raced_upsert" }]);
 	});
 
+	it("rolls back a duplicate batch that passed the replay check", async () => {
+		const id = "msg_concurrent";
+		const userId = "user_concurrent";
+		const batch = env.DB.batch.bind(env.DB);
+		const spy = vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+			// The first delivery committed, then a newer email update arrived.
+			const db = drizzle(env.DB);
+			await db.insert(clerkWebhookEvents).values({ id, eventTimestamp: 100 }).run();
+			await db.insert(users).values({ id: userId, emailHash: "newer" }).run();
+			return batch(statements);
+		});
+		try {
+			const payload = userUpsertPayload("user.updated", userId, [
+				{ id: "primary", email_address: "old@example.com" }
+			], "primary");
+			expect((await sendWebhook(payload, { id })).status).toBe(200);
+			expect((await findUser(userId))?.emailHash).toBe("newer");
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it("retries unfinished limiter cleanup without clearing later usage on replay", async () => {
+		const userId = "user_retry_cleanup";
+		const emailHash = await emailIdentityHash("retry@example.com");
+		await drizzle(env.DB).insert(users).values({ id: userId, emailHash }).run();
+		const identity = env.ENFORCEMENT.getByName(`identity:${emailHash}`);
+		await identity.limitFixedWindow(1, 60);
+		const payload = userDeletedPayload(userId);
+		const id = "msg_retry_cleanup";
+		const broken = new Proxy(env.ENFORCEMENT, {
+			get(target, property) {
+				if (property === "getByName") {
+					return () => { throw new Error("limiter unavailable"); };
+				}
+				return Reflect.get(target, property, target);
+			}
+		});
+		const failed = await sendWebhook(payload, { id, envOverride: { ENFORCEMENT: broken } });
+		expect(failed.status).toBe(500);
+		expect(await findUser(userId)).toBeUndefined();
+		expect(await identity.fixedWindowUsage()).not.toBeNull();
+
+		expect((await sendWebhook(payload, { id })).status).toBe(200);
+		expect(await identity.fixedWindowUsage()).toBeNull();
+		await identity.limitFixedWindow(1, 60);
+		expect((await sendWebhook(payload, { id })).status).toBe(200);
+		expect(await identity.fixedWindowUsage()).not.toBeNull();
+	});
+
 	it("ignores an exact user.created redelivery instead of re-extending limited_until", async () => {
 		const email = "replayed@example.com";
 		const emailHash = await emailIdentityHash(email);

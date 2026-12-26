@@ -50,6 +50,7 @@ export const slugTombstones = sqliteTable("slug_tombstones", {
 // processed_at is epoch milliseconds (the handlers write Date.now()), and the
 // daily cron prunes rows older than 30 days (see webhook-retention.ts).
 export const clerkWebhookEvents = sqliteTable("clerk_webhook_events", {
+	cleanupPending: integer("cleanup_pending", { mode: "boolean" }).notNull().default(false),
 	id: text("id").primaryKey(),
 	eventTimestamp: integer("event_timestamp").notNull(),
 	processedAt: integer("processed_at", { mode: "timestamp_ms" })

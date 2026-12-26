@@ -85,6 +85,13 @@
       "when": 1795089019972,
       "tag": "0011_account_abuse_controls",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798290779800,
+      "tag": "0012_clerk_cleanup_pending",
+      "breakpoints": true
     }
   ]
 }
