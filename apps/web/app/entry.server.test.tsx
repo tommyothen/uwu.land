@@ -2,15 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("react-dom/server", () => ({
-	renderToReadableStream: vi.fn(
-		async () =>
-			new ReadableStream({
-				start(controller) {
-					controller.enqueue(new TextEncoder().encode("<!DOCTYPE html>"));
-					controller.close();
-				}
-			})
-	)
+	renderToReadableStream: async () => new ReadableStream()
 }));
 
 vi.mock("react-router", () => ({
