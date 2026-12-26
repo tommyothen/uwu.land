@@ -331,6 +331,23 @@ describe("AccountPanel", () => {
 		expect(window.location.search).toBe("");
 	});
 
+	it("waits for lifetime access even when the subscriber already has First-Class", async () => {
+		vi.useFakeTimers();
+		window.history.replaceState(null, "", "/dashboard/account?upgraded=1&plan=lifetime&keep=1");
+		getMeMock
+			.mockResolvedValueOnce(proMe({ plan: "yearly" }))
+			.mockResolvedValueOnce(proMe({ plan: "lifetime" }));
+		render(<AccountPanel />);
+
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		expect(screen.getByText(/stamping your upgrade/i)).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /make it lifetime/i })).not.toBeInTheDocument();
+
+		await act(() => vi.advanceTimersByTimeAsync(2_000));
+		expect(screen.getByText(/first-class for life/i)).toBeInTheDocument();
+		expect(window.location.search).toBe("?keep=1");
+	});
+
 	it("returns to the upgrade panel when freshness takes longer than 30 seconds", async () => {
 		vi.useFakeTimers();
 		window.history.replaceState(null, "", "/dashboard/account?upgraded=1");

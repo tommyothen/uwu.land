@@ -323,6 +323,9 @@ describe("Stripe billing routes", () => {
 		expect(url).toBe("https://api.stripe.com/v1/checkout/sessions");
 		const body = new URLSearchParams(String(init?.body));
 		expect(body.get("mode")).toBe("payment");
+		expect(body.get("success_url")).toBe(
+			"https://app.uwu.land/dashboard/account?upgraded=1&plan=lifetime"
+		);
 		expect(body.get("line_items[0][price]")).toBe(
 			env.STRIPE_PRICE_ID_LIFETIME_LAUNCH
 		);

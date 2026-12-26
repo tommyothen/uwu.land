@@ -213,6 +213,11 @@ export function AccountPanelView({
 	onCheckout: (cadence: "monthly" | "lifetime") => void;
 	onPortal: () => void;
 }) {
+	const upgradeMessage = (
+		<p className="mt-3 rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
+			Payment received. The postmaster is stamping your upgrade.
+		</p>
+	);
 	const created = me.usage.createdToday;
 	const createLimit = me.limits.createPerDay;
 	const createLeft = Math.max(0, createLimit - created);
@@ -308,11 +313,7 @@ export function AccountPanelView({
 					<h3 className="font-display text-lg font-semibold text-foreground">
 						Upgrade to First-Class
 					</h3>
-					{upgradePending ? (
-						<p className="mt-3 rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
-							Payment received. The postmaster is stamping your upgrade.
-						</p>
-					) : (
+					{upgradePending ? upgradeMessage : (
 						<>
 							<p className="mt-1 text-sm text-muted-foreground">
 								{LAUNCH_OFFER
@@ -387,11 +388,6 @@ export function AccountPanelView({
 									</Button>
 								</div>
 							) : null}
-							{upgradeDelayed ? (
-								<p className="mt-3 text-sm text-muted-foreground">
-									Your upgrade is taking longer than expected. Refresh in a minute.
-								</p>
-							) : null}
 						</>
 					)}
 				</section>
@@ -436,21 +432,28 @@ export function AccountPanelView({
 								: "Manage subscription"}
 						</Button>
 					</div>
-					<div className="mt-4 sm:max-w-xs">
-						<LifetimeUpgradeCard
-							actionLabel={`Make it lifetime for $${LIFETIME_STICKER}`}
-							ariaLabel={`Make it lifetime, $${LIFETIME_STICKER} once`}
-							pending={billingPending === "lifetime"}
-							disabled={billingPending !== null}
-							onClick={() => onCheckout("lifetime")}
-						/>
-						<p className="mt-2 text-xs text-muted-foreground">
-							Your monthly plan stops renewing. You keep the days you&rsquo;ve
-							already paid for, and you&rsquo;re never charged twice over.
-						</p>
-					</div>
+					{upgradePending ? upgradeMessage : (
+						<div className="mt-4 sm:max-w-xs">
+							<LifetimeUpgradeCard
+								actionLabel={`Make it lifetime for $${LIFETIME_STICKER}`}
+								ariaLabel={`Make it lifetime, $${LIFETIME_STICKER} once`}
+								pending={billingPending === "lifetime"}
+								disabled={billingPending !== null}
+								onClick={() => onCheckout("lifetime")}
+							/>
+							<p className="mt-2 text-xs text-muted-foreground">
+								Your subscription stops renewing. You keep the days you&rsquo;ve
+								already paid for.
+							</p>
+						</div>
+					)}
 				</section>
 			)}
+			{upgradeDelayed ? (
+				<p className="mt-3 text-sm text-muted-foreground">
+					Your upgrade is taking longer than expected. Refresh in a minute.
+				</p>
+			) : null}
 			{billingError !== null ? (
 				<p role="alert" className="mt-3 text-sm text-destructive">
 					{billingError}
@@ -486,8 +489,9 @@ export function AccountPanel() {
 		}
 		let cancelled = false;
 		let pollTimer: ReturnType<typeof setTimeout> | undefined;
-		const shouldPollForUpgrade =
-			new URLSearchParams(window.location.search).get("upgraded") === "1";
+		const params = new URLSearchParams(window.location.search);
+		const shouldPollForUpgrade = params.get("upgraded") === "1";
+		const lifetime = params.get("plan") === "lifetime";
 		(async () => {
 			const token = await getToken();
 			if (token === null) {
@@ -504,10 +508,16 @@ export function AccountPanel() {
 						return;
 					}
 					setMe(response);
-					if (!shouldPollForUpgrade || response.tier === "pro") {
+					const upgraded = lifetime
+						? response.plan === "lifetime"
+						: response.tier === "pro";
+					if (!shouldPollForUpgrade || upgraded) {
 						if (shouldPollForUpgrade) {
 							const url = new URL(window.location.href);
 							url.searchParams.delete("upgraded");
+							if (lifetime) {
+								url.searchParams.delete("plan");
+							}
 							window.history.replaceState(null, "", url);
 							setUpgradePending(false);
 						}
