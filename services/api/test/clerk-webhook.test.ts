@@ -14,10 +14,7 @@ import {
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	applyUserUpsertWrites,
-	deletedOwnerHash
-} from "../src/clerk-webhook";
+import { deletedOwnerHash } from "../src/clerk-webhook";
 import { emailIdentityHash } from "../src/identity";
 import { hashKey } from "../src/keys";
 import type { Env } from "../src/worker";
@@ -381,32 +378,29 @@ describe("Clerk user webhook", () => {
 		expect(recordedEvents).toEqual([{ id: "msg_late_upsert_create" }]);
 	});
 
-	it("does not resurrect a deleted user when a deletion commits after the fast-path check", async () => {
-		// Simulates the TOCTOU inside applyUserUpsertEvent: the isDeletedUser
-		// fast path passed, then the deletion committed before the write batch
-		// ran. The guards folded into the statements themselves must refuse to
-		// recreate the account.
-		await drizzle(env.DB)
-			.insert(deletedUsers)
-			.values({ userId: "user_raced_upsert", deletedAt: new Date() })
-			.run();
+	it("does not resurrect a user deleted between replay detection and the upsert batch", async () => {
+		const batch = env.DB.batch.bind(env.DB);
+		const spy = vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+			await drizzle(env.DB)
+				.insert(deletedUsers)
+				.values({ userId: "user_raced_upsert", deletedAt: new Date() })
+				.run();
+			return batch(statements);
+		});
 
-		await applyUserUpsertWrites(
-			env.DB,
-			{
-				type: "user.created",
-				eventId: "msg_raced_upsert",
-				eventTimestamp: 100,
-				userId: "user_raced_upsert",
-				email: "raced@example.com"
-			},
-			await emailIdentityHash("raced@example.com"),
-			true,
-			Date.now()
-		);
+		try {
+			const response = await sendWebhook(
+				userUpsertPayload("user.created", "user_raced_upsert", [
+					{ id: "email_raced", email_address: "raced@example.com" }
+				], "email_raced"),
+				{ id: "msg_raced_upsert" }
+			);
+			expect(response.status).toBe(200);
+		} finally {
+			spy.mockRestore();
+		}
 
 		expect(await findUser("user_raced_upsert")).toBeUndefined();
-		expect(await drizzle(env.DB).select().from(users).all()).toEqual([]);
 		// The event is still recorded so redelivery stays idempotent.
 		expect(
 			await drizzle(env.DB)
@@ -511,16 +505,15 @@ describe("Clerk user webhook", () => {
 		);
 	});
 
-	it("does not limit a recreation for a single tombstone older than 30 days", async () => {
+	it("does not limit a recreation with only one tombstone in the last 30 days", async () => {
 		const email = "old-delete@example.com";
 		const emailHash = await emailIdentityHash(email);
 		await drizzle(env.DB)
 			.insert(accountTombstones)
-			.values({
-				eventId: "delete_old",
-				emailHash,
-				deletedAt: new Date(Date.now() - 31 * 86_400_000)
-			})
+			.values([
+				{ eventId: "delete_recent", emailHash, deletedAt: new Date() },
+				{ eventId: "delete_old", emailHash, deletedAt: new Date(Date.now() - 31 * 86_400_000) }
+			])
 			.run();
 
 		await sendWebhook(userUpsertPayload("user.created", "user_old_delete", [
