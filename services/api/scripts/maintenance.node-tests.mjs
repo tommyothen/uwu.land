@@ -27,11 +27,8 @@ for (const [script, args] of [
 	["seed-feed.mjs", ["urlhaus", "--file"]],
 	["seed-feed.mjs", ["urlhaus", "--force"]]
 ]) {
-	test(`${script} rejects invalid usage before running Wrangler`, () => {
-		const result = spawnSync(process.execPath, [scriptsDirectory + script, ...args], {
-			encoding: "utf8"
-		});
-
+	test(`${script} rejects ${args.join(" ") || "missing arguments"} before running Wrangler`, () => {
+		const result = runWithoutWrangler(script, args);
 		assert.equal(result.status, 1);
 		assert.match(result.stderr, /Usage:/);
 	});
@@ -60,12 +57,7 @@ test("purge-owner.mjs matches a user id's live and deleted links, a hash only it
 // list; github.io and pages.dev are private suffixes, refused all the same.
 for (const suffix of ["com", "co.uk", "co.ke", "anything.ck", "github.io", "pages.dev", "https://evil.example/path"]) {
 	test(`banned.mjs refuses to ban "${suffix}" before running Wrangler`, () => {
-		const result = spawnSync(
-			process.execPath,
-			[`${scriptsDirectory}banned.mjs`, "ban", suffix],
-			{ encoding: "utf8" }
-		);
-
+		const result = runWithoutWrangler("banned.mjs", ["ban", suffix]);
 		assert.equal(result.status, 1);
 		assert.match(result.stderr, /Refusing to ban/);
 	});
@@ -94,6 +86,11 @@ ${body}`
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
+}
+
+// A broken input guard must never let a test reach the real account.
+function runWithoutWrangler(script, args) {
+	return withStub('throw new Error("Unexpected Wrangler invocation");', (run) => run(script, args));
 }
 
 // Answers every `--json` D1 call with `payload` and echoes any other command,

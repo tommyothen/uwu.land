@@ -141,11 +141,11 @@ describe("Stripe billing routes", () => {
 		).toBe("cus_checkout");
 	});
 
-	it("rejects an invalid cadence", async () => {
+	it.each(["weekly", "yearly"])("rejects the %s cadence", async (cadence) => {
 		const stripeFetch = vi.fn<typeof fetch>();
 
 		const response = await workerFetch(
-			billingRequest("/checkout", jwt, { cadence: "weekly" }),
+			billingRequest("/checkout", jwt, { cadence }),
 			stripeFetch
 		);
 
@@ -319,21 +319,6 @@ describe("Stripe billing routes", () => {
 		// Without this Stripe rejects the session outright with
 		// customer_tax_location_invalid, because our Customers have no address.
 		expect(body.get("customer_update[address]")).toBe("auto");
-	});
-
-	it("rejects the retired yearly cadence", async () => {
-		const stripeFetch = vi.fn<typeof fetch>();
-
-		const response = await workerFetch(
-			billingRequest("/checkout", jwt, { cadence: "yearly" }),
-			stripeFetch
-		);
-
-		expect(response.status).toBe(400);
-		await expect(response.json()).resolves.toMatchObject({
-			code: "invalid_body"
-		});
-		expect(stripeFetch).not.toHaveBeenCalled();
 	});
 
 	it("blocks all checkout once a lifetime purchase is paid", async () => {

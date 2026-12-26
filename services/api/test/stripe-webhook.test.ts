@@ -9,18 +9,22 @@ import {
 } from "@uwu/db/schema";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { applySubscriptionEvent, stripeWebhook } from "../src/stripe-webhook";
+import { applySubscriptionEvent } from "../src/stripe-webhook";
 import type { Env } from "../src/worker";
 import { createApp } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
 
 const WEBHOOK_SECRET = "whsec_stripe_test_secret";
 const WEBHOOK_URL = "https://uwu.land/webhooks/stripe";
-const app = createApp();
+const app = createApp({
+	stripeFetch: stripeFetchWithoutReversals((url) => {
+		throw new Error(`Unexpected Stripe request to ${url}`);
+	})
+});
 const testEnv = {
 	...env,
+	STRIPE_SECRET_KEY: "sk_test_stripe_backstop",
 	STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET
 } as Env;
 
@@ -815,11 +819,6 @@ describe("Stripe subscription webhook", () => {
 });
 
 describe("Stripe lifetime checkout webhook", () => {
-	const LIFETIME_ENV = {
-		...testEnv,
-		STRIPE_SECRET_KEY: "sk_test_stripe_backstop"
-	} as Env;
-
 	it("entitles a completed launch-price lifetime session", async () => {
 		const response = await sendWebhook(
 			sessionPayload({
@@ -906,7 +905,7 @@ describe("Stripe lifetime checkout webhook", () => {
 			customer: "cus_race",
 			sessionId: "cs_race"
 		});
-		const stripeFetch = stripeFetchWithNoRefunds(() => Response.json({}));
+		const stripeFetch = stripeFetchWithoutReversals(() => Response.json({}));
 
 		const raced = await sendInjectedWebhook(event, {
 			stripeFetch,
@@ -1066,7 +1065,7 @@ describe("Stripe lifetime checkout webhook", () => {
 				priceId: "price_other"
 			})
 		);
-		const stripeFetch = stripeFetchWithNoRefunds(() =>
+		const stripeFetch = stripeFetchWithoutReversals(() =>
 			Response.json({ status: "canceled" })
 		);
 		const upgradeApp = createApp({ stripeFetch });
@@ -1079,7 +1078,7 @@ describe("Stripe lifetime checkout webhook", () => {
 					sessionId: "cs_upgrade"
 				})
 			),
-			LIFETIME_ENV,
+			testEnv,
 			createExecutionContext()
 		);
 
@@ -1121,7 +1120,7 @@ describe("Stripe lifetime checkout webhook", () => {
 
 		const failed = await createApp({ stripeFetch: failingFetch }).fetch(
 			await signedRequest(event),
-			LIFETIME_ENV,
+			testEnv,
 			createExecutionContext()
 		);
 
@@ -1131,12 +1130,12 @@ describe("Stripe lifetime checkout webhook", () => {
 			await drizzle(env.DB).select().from(stripeLifetimePurchases).all()
 		).toEqual([]);
 
-		const succeedingFetch = stripeFetchWithNoRefunds(() =>
+		const succeedingFetch = stripeFetchWithoutReversals(() =>
 			Response.json({ status: "canceled" })
 		);
 		const retried = await createApp({ stripeFetch: succeedingFetch }).fetch(
 			await signedRequest(event),
-			LIFETIME_ENV,
+			testEnv,
 			createExecutionContext()
 		);
 
@@ -1305,7 +1304,7 @@ describe("Stripe lifetime checkout webhook", () => {
 					paymentIntent: "pi_raced"
 				})
 			),
-			LIFETIME_ENV,
+			testEnv,
 			createExecutionContext()
 		);
 
@@ -1341,7 +1340,7 @@ describe("Stripe lifetime checkout webhook", () => {
 					paymentIntent: "pi_lookup_fail"
 				})
 			),
-			LIFETIME_ENV,
+			testEnv,
 			createExecutionContext()
 		);
 
@@ -1367,7 +1366,7 @@ describe("Stripe lifetime checkout webhook", () => {
 		const consoleError = vi
 			.spyOn(console, "error")
 			.mockImplementation(() => {});
-		const stripeFetch = stripeFetchWithNoRefunds((_url, init) => {
+		const stripeFetch = stripeFetchWithoutReversals((_url, init) => {
 			if (init?.method === "POST") {
 				return Response.json(
 					{
@@ -1391,7 +1390,7 @@ describe("Stripe lifetime checkout webhook", () => {
 					sessionId: "cs_fallback"
 				})
 			),
-			LIFETIME_ENV,
+			testEnv,
 			createExecutionContext()
 		);
 
@@ -1451,7 +1450,7 @@ describe("Stripe lifetime checkout webhook", () => {
 					paymentIntent: "pi_test"
 				})
 			),
-			LIFETIME_ENV,
+			testEnv,
 			createExecutionContext()
 		);
 
@@ -1496,7 +1495,7 @@ describe("Stripe lifetime checkout webhook", () => {
 
 		const failed = await createApp({ stripeFetch: failingFetch }).fetch(
 			await signedRequest(event),
-			LIFETIME_ENV,
+			testEnv,
 			createExecutionContext()
 		);
 
@@ -1510,7 +1509,7 @@ describe("Stripe lifetime checkout webhook", () => {
 		);
 		const retried = await createApp({ stripeFetch: succeedingFetch }).fetch(
 			await signedRequest(event),
-			LIFETIME_ENV,
+			testEnv,
 			createExecutionContext()
 		);
 
@@ -1540,7 +1539,7 @@ describe("Stripe lifetime checkout webhook", () => {
 					sessionId: "cs_gone_nokey"
 				})
 			),
-			{ ...LIFETIME_ENV, STRIPE_SECRET_KEY: undefined },
+			{ ...testEnv, STRIPE_SECRET_KEY: undefined },
 			createExecutionContext()
 		);
 
@@ -1575,7 +1574,7 @@ describe("Stripe lifetime checkout webhook", () => {
 					sessionId: "cs_upgrade_nokey"
 				})
 			),
-			{ ...LIFETIME_ENV, STRIPE_SECRET_KEY: undefined },
+			{ ...testEnv, STRIPE_SECRET_KEY: undefined },
 			createExecutionContext()
 		);
 
@@ -2134,7 +2133,8 @@ function chargePayload(
 	};
 }
 
-function stripeFetchWithNoRefunds(
+// A normal lifetime purchase has neither a refund nor a lost dispute.
+function stripeFetchWithoutReversals(
 	rest: (url: string, init?: RequestInit) => Response
 ): ReturnType<typeof vi.fn<typeof fetch>> {
 	return vi.fn<typeof fetch>(async (input, init) => {
@@ -2170,27 +2170,16 @@ async function sendWebhook(
 	);
 }
 
-// worker.ts registers stripeWebhook bare (default global fetch), so tests
-// that need to observe the deleted-user backstop's Stripe call route through
-// a local app that injects stripeFetch.
 async function sendInjectedWebhook(
 	payloadValue: WebhookPayload,
 	options: {
-		stripeFetch?: typeof fetch;
+		stripeFetch: typeof fetch;
 		envOverride?: Partial<Env>;
-	} = {}
+	}
 ): Promise<Response> {
-	const injectedApp = new Hono<{ Bindings: Env }>();
-	injectedApp.post("/webhooks/stripe", (c) =>
-		stripeWebhook(c, { stripeFetch: options.stripeFetch })
-	);
-	return injectedApp.fetch(
+	return createApp({ stripeFetch: options.stripeFetch }).fetch(
 		await signedRequest(payloadValue),
-		{
-			...testEnv,
-			STRIPE_SECRET_KEY: "sk_test_stripe_backstop",
-			...options.envOverride
-		},
+		{ ...testEnv, ...options.envOverride },
 		createExecutionContext()
 	);
 }

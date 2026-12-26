@@ -24,7 +24,7 @@ describe("slug validation", () => {
 		expect(isReservedSlug("logins")).toBe(false);
 	});
 
-	it("generates 8-character slugs, too many to enumerate", () => {
+	it("generates valid eight-character slugs", () => {
 		const slug = randomSlug();
 		expect(slug).toHaveLength(8);
 		expect(SLUG_RE.test(slug)).toBe(true);
