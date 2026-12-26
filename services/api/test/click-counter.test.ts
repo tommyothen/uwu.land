@@ -28,8 +28,7 @@ describe("ClickCounter", () => {
 	});
 
 	it("flushes the exact total to D1 on its alarm and then drops its state", async () => {
-		await seedLink("flush", 7);
-		await env.CLICKS.put("flush", "9");
+		await seedLink("flush", 9);
 		const counter = env.CLICK_COUNTER.getByName("flush");
 		await Promise.all(Array.from({ length: 5 }, () => counter.increment("flush")));
 		expect(await counter.clicks("flush")).toBe(14);
@@ -38,11 +37,24 @@ describe("ClickCounter", () => {
 		expect(await storedClicks("flush")).toBe(14);
 		expect(await storageKeys("flush")).toEqual([]);
 
-		// Once the drain has removed the legacy key, D1 alone carries the total.
-		await env.CLICKS.delete("flush");
 		await counter.increment("flush");
 		expect(await runDurableObjectAlarm(counter)).toBe(true);
 		expect(await storedClicks("flush")).toBe(15);
+	});
+
+	it("reuses the original base when a flush landed but needs retrying", async () => {
+		const slug = "retry";
+		await seedLink(slug, 8);
+		const counter = env.CLICK_COUNTER.getByName(slug);
+		await counter.increment(slug);
+		// D1 already includes this hit, but the object never saw the acknowledgement.
+		await runInDurableObject(counter, async (_, state) => {
+			state.storage.kv.put("base", 7);
+		});
+		await counter.increment(slug);
+		expect(await counter.clicks(slug)).toBe(9);
+		expect(await runDurableObjectAlarm(counter)).toBe(true);
+		expect(await storedClicks(slug)).toBe(9);
 	});
 
 	it("leaves no state behind when a reset races a flush", async () => {

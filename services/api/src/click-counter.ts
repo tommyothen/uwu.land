@@ -4,25 +4,11 @@ import { DurableObject } from "cloudflare:workers";
 export const CLICK_FLUSH_DELAY_MS = 5 * 60 * 1000;
 const CLICK_FLUSH_RETRY_MS = 60 * 1000;
 
-/** Parses a legacy CLICKS KV value, treating anything malformed as zero. */
-export function parseLegacyClicks(value: string | null): number {
-	const clicks = Number.parseInt(value ?? "0", 10);
-	return Number.isFinite(clicks) && clicks >= 0 ? clicks : 0;
-}
-
-/**
- * The total a counter starts from: the larger of `links.clicks` in D1 and the
- * legacy CLICKS KV value that has not been drained yet. Totals only ever grow,
- * so the larger one is always the truest. KV is read before D1 on purpose: the
- * legacy drain updates D1 before it deletes the KV key, so this order can
- * never see the key gone and D1 not yet updated.
- */
 async function seedClicks(env: Cloudflare.Env, slug: string): Promise<number> {
-	const legacy = parseLegacyClicks(await env.CLICKS.get(slug));
 	const row = await env.DB.prepare("SELECT clicks FROM links WHERE slug = ?")
 		.bind(slug)
 		.first<{ clicks: number }>();
-	return Math.max(row?.clicks ?? 0, legacy);
+	return row?.clicks ?? 0;
 }
 
 /**
@@ -32,7 +18,7 @@ async function seedClicks(env: Cloudflare.Env, slug: string): Promise<number> {
  * therefore the durable total and this object is a short-lived buffer of
  * `hits` on top of it, so storage never grows for dead links.
  *
- * Input gates do not hold across the D1 and KV reads in `seedClicks`, so
+ * Input gates do not hold across the D1 read in `seedClicks`, so
  * anything that seeds runs inside blockConcurrencyWhile. Without it a reset,
  * hit or second read could land between the seed and its use, mixing totals
  * from before and after a flush. Hits queue for those few milliseconds rather
@@ -65,7 +51,7 @@ export class ClickCounter extends DurableObject<Cloudflare.Env> {
 		});
 	}
 
-	/** Drops all state. Called when a link is deleted so a reused slug starts at zero. */
+	/** Cancels the flush alarm and clears all counter state, including buffered hits. */
 	async reset(): Promise<void> {
 		await this.ctx.storage.deleteAlarm();
 		await this.ctx.storage.deleteAll();

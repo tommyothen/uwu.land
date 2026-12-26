@@ -35,7 +35,8 @@ it("shares the stats quota across spoofed direct-request IPs", async () => {
 
 it("reports the live counter total, including hits not yet flushed to D1", async () => {
 	await env.UWU.put("stats-live", "https://example.com");
-	await env.CLICKS.put("stats-live", "4");
+	await env.DB.prepare("INSERT INTO links (slug, url, source, clicks, created_at) VALUES (?, ?, ?, ?, 0)")
+		.bind("stats-live", "https://example.com", "web-anon", 4).run();
 	await env.CLICK_COUNTER.getByName("stats-live").increment("stats-live");
 	const response = await app.fetch(new Request("https://uwu.land/stats/stats-live", {
 		cf: {}, headers: { "CF-Connecting-IP": "192.0.2.200" }

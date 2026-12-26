@@ -15,7 +15,6 @@ import {
 import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_TOMBSTONE_WINDOW_SECONDS } from "../src/clerk-webhook";
-import * as counters from "../src/click-materialization";
 import * as links from "../src/link-reconciliation";
 import { WEBHOOK_EVENT_RETENTION_MS } from "../src/webhook-retention";
 import type { Env } from "../src/worker";
@@ -45,7 +44,7 @@ async function runDailyCron(scheduledTime: number, stripeFetch?: typeof fetch) {
 
 describe("scheduled maintenance", () => {
 	it.each([
-		{ cron: "*/5 * * * *", runs: 1, total: 2 },
+		{ cron: "*/5 * * * *", runs: 1, total: 1 },
 		{ cron: "0 6 * * *", runs: 0, total: 4 }
 	])("dispatches the correct jobs for $cron at 06:00 UTC", async ({ cron, runs, total }) => {
 		const scheduled = createWorker().scheduled;
@@ -55,7 +54,6 @@ describe("scheduled maintenance", () => {
 		const ctx = createExecutionContext();
 		const dispatch = vi.spyOn(ctx, "waitUntil");
 		const reconcile = vi.spyOn(links, "reconcilePendingLinks");
-		const drain = vi.spyOn(counters, "drainLegacyClickCounters");
 		vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
 
 		try {
@@ -66,7 +64,6 @@ describe("scheduled maintenance", () => {
 			);
 			await waitOnExecutionContext(ctx);
 			expect(reconcile).toHaveBeenCalledTimes(runs);
-			expect(drain).toHaveBeenCalledTimes(runs);
 			expect(dispatch).toHaveBeenCalledTimes(total);
 		} finally {
 			vi.restoreAllMocks();
