@@ -232,7 +232,7 @@ export async function createLink(
 		return errorResponse(409, "slug_taken", "Slug is already taken.");
 	}
 
-	return publishLink(c.env, slug, destination.toString());
+	return publishLink(c.env, slug, destination.toString(), "owned");
 }
 
 export async function listLinks(
@@ -564,7 +564,7 @@ async function anonymousLink(
 			continue;
 		}
 
-		return publishLink(env, slug, destination.toString());
+		return publishLink(env, slug, destination.toString(), "anonymous");
 	}
 
 	throw new Error("Unable to create an anonymous link");
@@ -602,7 +602,7 @@ async function dedupeAnonymousLink(
 	if (reserved !== undefined) {
 		if (reserved.lifecycleState === "pending_publish" || (await env.UWU.get(reserved.slug)) === null) {
 			if (reserved.lifecycleState === "active") await drizzle(env.DB).update(linksTable).set({ lifecycleState: "pending_publish" }).where(and(eq(linksTable.slug, reserved.slug), eq(linksTable.lifecycleState, "active"))).run();
-			return publishLink(env, reserved.slug, reserved.url);
+			return publishLink(env, reserved.slug, reserved.url, "anonymous");
 		}
 		return createdLinkResponse(reserved.slug, reserved.url);
 	}
@@ -770,7 +770,12 @@ function base64UrlDecode(value: string): string {
 	return atob(padded);
 }
 
-async function publishLink(env: Env, slug: string, url: string): Promise<Response> {
+async function publishLink(
+	env: Env,
+	slug: string,
+	url: string,
+	ownership: "owned" | "anonymous"
+): Promise<Response> {
 	try {
 		const outcome = await reconcileLink(env, { slug });
 		if (outcome === "banned") return errorResponse(400, "url_banned", "URL is banned.");
@@ -778,7 +783,7 @@ async function publishLink(env: Env, slug: string, url: string): Promise<Respons
 		// Mid-deploy, an object still on the old code publishes but returns nothing.
 		return createdLinkResponse(slug, url);
 	} catch {
-		return publicationPending();
+		return publicationPending(ownership === "owned" ? slug : undefined);
 	}
 }
 
@@ -786,8 +791,14 @@ function createdLinkResponse(slug: string, url: string): Response {
 	return Response.json({ slug, short_url: `https://uwu.land/${slug}`, url } satisfies CreateLinkResponse, { status: 201 });
 }
 
-function publicationPending(): Response {
-	return errorResponse(503, "publication_pending", "Link publication is pending. Retry the same request shortly.");
+function publicationPending(ownedSlug?: string): Response {
+	return errorResponse(
+		503,
+		"publication_pending",
+		ownedSlug === undefined
+			? "Link publication is pending. Each anonymous retry counts towards your daily limit."
+			: `Link publication is pending. Check GET /api/v1/links/${ownedSlug} instead of creating the link again.`
+	);
 }
 
 /**
