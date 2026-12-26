@@ -33,10 +33,6 @@ export const TIERS = {
 // homepage always sends a token, so it gets the full anonymous quota.
 export const ANON_KEYLESS_CREATE_PER_DAY = 3;
 
-export function limitsFor(tier: TierKey): (typeof TIERS)[TierKey] {
-	return TIERS[tier];
-}
-
 // Launch offer. Flipping LAUNCH_OFFER to false ends it everywhere: the web
 // badge and the checkout discount both read this constant, so they cannot
 // drift. Existing launch subscribers keep their forever-duration Stripe
@@ -47,6 +43,4 @@ export const LAUNCH_DISCOUNT_PCT = 25;
 // monthly coupon can enforce it in Stripe via max_redemptions, the lifetime
 // launch price is retired by flipping LAUNCH_OFFER.
 export const LAUNCH_LIMIT = 1000;
-// Explicit sticker prices, not computed, so they stay exact. Both are
-// precisely 25% off, so the advertised discount is literally true.
 export const LAUNCH_PRICES = { monthly: 3, lifetime: 30 } as const;
