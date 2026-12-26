@@ -29,7 +29,8 @@ test("dsar.mjs rejects invalid usage before running Wrangler", () => {
 		["--allow-incomplete"]
 	]) {
 		const result = spawnSync(process.execPath, [scriptPath, ...args], {
-			encoding: "utf8"
+			encoding: "utf8",
+			env: { UWU_WRANGLER_ENTRY: "disabled.mjs" }
 		});
 		assert.equal(result.status, 1);
 		assert.match(result.stderr, /Usage:/);
