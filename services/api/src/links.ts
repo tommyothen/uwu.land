@@ -30,7 +30,6 @@ import {
 	generateSlug,
 	type IdGenerator,
 	isReservedSlug,
-	isValidCustomSlug,
 	SLUG_RE
 } from "./slugs";
 import { anonymousTier } from "./turnstile";
@@ -188,7 +187,9 @@ export async function createLink(
 		}
 	}
 
-	const rateLimit = await limitCreate(c, auth, options.createPerDayLimit);
+	const rateLimit = await createLimiter(c, auth, options.createPerDayLimit).limit(
+		scopeKey(c, auth)
+	);
 	if (!rateLimit.allowed) {
 		return errorResponse(
 			429,
@@ -220,7 +221,7 @@ export async function createLink(
 		url: destination.toString(),
 		ownerId: auth.userId,
 		externalRef: parsed.data.external_ref ?? null,
-		source: sourceForAuth(auth),
+		source: auth.kind === "key" ? "api" : "dashboard",
 		lifecycleState: "pending_publish"
 	};
 	const slug =
@@ -448,14 +449,6 @@ export async function linkStats(
 	});
 }
 
-async function limitCreate(
-	c: Context<{ Bindings: Env }>,
-	auth: AuthPrincipal,
-	createPerDayLimit?: number
-): ReturnType<DurableObjectFixedWindow["limit"]> {
-	return createLimiter(c, auth, createPerDayLimit).limit(scopeKey(c, auth));
-}
-
 function createLimiter(
 	c: Context<{ Bindings: Env }>,
 	auth: AuthPrincipal,
@@ -652,7 +645,7 @@ function customSlugError(slug: string): Response | null {
 	if (isReservedSlug(slug)) {
 		return errorResponse(400, "slug_reserved", "Slug is reserved.");
 	}
-	if (!isValidCustomSlug(slug)) {
+	if (!SLUG_RE.test(slug)) {
 		return errorResponse(400, "invalid_body", "Invalid slug.");
 	}
 	return null;
@@ -705,12 +698,11 @@ async function insertWithRandomSlug(
 }
 
 async function findLink(dbBinding: D1Database, slug: string) {
-	const [row] = await drizzle(dbBinding)
+	const row = await drizzle(dbBinding)
 		.select({ ...summaryColumns, ownerId: linksTable.ownerId })
 		.from(linksTable)
 		.where(and(eq(linksTable.slug, slug), ne(linksTable.lifecycleState, "pending_delete")))
-		.limit(1)
-		.all();
+		.get();
 	return row ?? null;
 }
 
@@ -726,16 +718,6 @@ function linkSummary(row: LinkSummaryRow): LinkSummary {
 		summary.external_ref = row.externalRef;
 	}
 	return summary;
-}
-
-function sourceForAuth(auth: AuthPrincipal): "web-anon" | "api" | "dashboard" {
-	if (auth.kind === "anon") {
-		return "web-anon";
-	}
-	if (auth.kind === "key") {
-		return "api";
-	}
-	return "dashboard";
 }
 
 function encodeCursor(row: Pick<LinkRow, "createdAt" | "slug">): string {
@@ -826,9 +808,8 @@ function isIpLiteral(hostname: string): boolean {
  * rejection but can never buy one a bypass.
  */
 function isOwnHostname(hostname: string, requestUrl: string): boolean {
-	const lower = hostname.toLowerCase();
-	if (lower === "uwu.land" || lower.endsWith(".uwu.land")) {
+	if (hostname === "uwu.land" || hostname.endsWith(".uwu.land")) {
 		return true;
 	}
-	return lower === canonicalHostname(new URL(requestUrl).hostname);
+	return hostname === canonicalHostname(new URL(requestUrl).hostname);
 }
