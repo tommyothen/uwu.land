@@ -1,5 +1,5 @@
 import type { CreateLinkResponse } from "@uwu/shared";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { AddressLabel } from "@/components/postal/address-label";
 import { RubberStamp } from "@/components/postal/rubber-stamp";
@@ -11,7 +11,6 @@ import { useTurnstile } from "@/lib/turnstile";
 
 type Gsap = (typeof import("gsap"))["gsap"];
 type GsapContext = ReturnType<Gsap["context"]>;
-type GsapTimeline = ReturnType<Gsap["timeline"]>;
 
 /** Beat 4 of §7.2: the result is held until the stamp plane clears (~740ms). */
 const PLANE_EXIT_MS = 740;
@@ -33,7 +32,6 @@ type Phase =
 	| "idle"
 	| "departing"
 	| "awaiting"
-	| "arriving"
 	| "success"
 	| "error";
 
@@ -144,25 +142,28 @@ export function ShortenBox() {
 		{ ok: true; link: CreateLinkResponse } | { ok: false; error: unknown } | null
 	>(null);
 	const planeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const landTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const timeline = useRef<GsapTimeline | null>(null);
+	const frame = useRef<number | null>(null);
 	const gsapRef = useRef<Gsap | null>(null);
 	const ctxRef = useRef<GsapContext | null>(null);
 	const mounted = useRef(true);
 	const warmed = useRef(false);
 
+	const clearAnimations = useCallback(() => {
+		if (planeTimer.current !== null) clearTimeout(planeTimer.current);
+		if (frame.current !== null) cancelAnimationFrame(frame.current);
+		// GSAP keeps even completed tweens and their DOM targets until revert.
+		ctxRef.current?.revert();
+	}, []);
+
 	useEffect(() => {
 		mounted.current = true;
 		return () => {
 			mounted.current = false;
-			if (planeTimer.current) clearTimeout(planeTimer.current);
-			if (landTimer.current) clearTimeout(landTimer.current);
-			timeline.current?.kill();
-			ctxRef.current?.revert();
+			clearAnimations();
 			ctxRef.current = null;
 			gsapRef.current = null;
 		};
-	}, []);
+	}, [clearAnimations]);
 
 	function attachGsap(gsap: Gsap) {
 		gsapRef.current = gsap;
@@ -216,9 +217,7 @@ export function ShortenBox() {
 			return;
 		}
 		ctx.add(() => {
-			timeline.current?.kill();
 			const tl = gsap.timeline();
-			timeline.current = tl;
 			const clone = scope.current?.querySelector(".flight-clone");
 			const button = scope.current?.querySelector<HTMLElement>(".send-button");
 
@@ -286,15 +285,8 @@ export function ShortenBox() {
 		setAnnounce(
 			`Your short link is ready: ${created.short_url.replace(/^https?:\/\//, "")}`
 		);
-		setPhase("arriving");
-		if (motion) {
-			requestAnimationFrame(landResult);
-			landTimer.current = setTimeout(() => {
-				if (mounted.current) setPhase("success");
-			}, LAND_MS);
-		} else {
-			setPhase("success");
-		}
+		setPhase("success");
+		if (motion) frame.current = requestAnimationFrame(landResult);
 	}
 
 	function fail(thrown: unknown, motion: boolean) {
@@ -318,9 +310,7 @@ export function ShortenBox() {
 		if (value === "") return;
 
 		// Reset transient state.
-		timeline.current?.kill();
-		if (planeTimer.current) clearTimeout(planeTimer.current);
-		if (landTimer.current) clearTimeout(landTimer.current);
+		clearAnimations();
 		planeExited.current = false;
 		apiResult.current = null;
 		authedRef.current = false;
@@ -372,9 +362,10 @@ export function ShortenBox() {
 				tryProceed(motion);
 			});
 
-		if (motion) requestAnimationFrame(takeoff);
+		if (motion) frame.current = requestAnimationFrame(takeoff);
 		planeTimer.current = setTimeout(
 			() => {
+				if (frame.current !== null) cancelAnimationFrame(frame.current);
 				planeExited.current = true;
 				tryProceed(motion);
 			},
@@ -398,7 +389,7 @@ export function ShortenBox() {
 	}
 
 	function reset() {
-		timeline.current?.kill();
+		clearAnimations();
 		setUrl("");
 		setLink(null);
 		setError(null);
@@ -413,7 +404,7 @@ export function ShortenBox() {
 		setPhase("idle");
 	}
 
-	const showResult = (phase === "arriving" || phase === "success") && link !== null;
+	const showResult = phase === "success" && link !== null;
 	const showForm = !showResult;
 	const disabled = phase === "departing" || phase === "awaiting";
 
