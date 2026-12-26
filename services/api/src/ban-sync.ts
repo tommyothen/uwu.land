@@ -98,7 +98,7 @@ async function syncFeed(
 		// the feed is compromised, squatted, or broken: investigate before
 		// trusting anything else it published.
 		console.error(
-			"Blocklist source published allowlisted domains or public suffixes; they were ignored. Review the upstream feed.",
+			"Blocklist source published allowlisted domains, public suffixes or hosts beyond the ban lookup limit; they were ignored. Review the upstream feed.",
 			{ feed: feed.source, domains: rejected.slice(0, 20), total: rejected.length }
 		);
 	}

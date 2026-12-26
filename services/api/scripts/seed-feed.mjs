@@ -30,7 +30,7 @@ const text = file === undefined ? await fetchFeed(feed.url) : readFileSync(file,
 const { candidateLines, domains } = parseFeed(text);
 const { accepted, rejected } = applyGuards(domains);
 if (rejected.length > 0) {
-	console.error(`Ignored ${rejected.length} allowlisted domain(s) or public suffix(es): ${rejected.join(", ")}`);
+	console.error(`Ignored ${rejected.length} allowlisted domain(s), public suffix(es) or host(s) beyond the ban lookup limit: ${rejected.join(", ")}`);
 }
 
 const existing = new Set(bannedKeyNames());

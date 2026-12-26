@@ -250,11 +250,21 @@ describe("banned-domain sync", () => {
 		consoleError.mockRestore();
 	});
 
+	it("only writes bans the hostname walk can reach", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		await syncBannedDomains(env, sourceOf(["a.b.c.good.example", "a.b.c.d.deep.example"]));
+		expect(await env.UWU.get("banned:a.b.c.good.example")).toBe("auto");
+		expect(await env.UWU.get("banned:a.b.c.d.deep.example")).toBeNull();
+		expect(error).toHaveBeenCalledWith(expect.any(String),
+			expect.objectContaining({ domains: ["a.b.c.d.deep.example"] }));
+		error.mockRestore();
+	});
+
 	it("takes down existing links on a banned domain and its subdomains", async () => {
 		const db = drizzle(env.DB);
 		const seeded = {
 			apex: "https://evil.example/a",
-			sub: "https://www.evil.example/b?x=1",
+			sub: "https://www.evil.example./b?x=1",
 			lookalike: "https://notevil.example/c",
 			mention: "https://safe.example/?next=evil.example",
 			suffix: "https://evil.example.org/d"

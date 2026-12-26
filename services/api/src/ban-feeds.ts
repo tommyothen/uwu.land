@@ -1,4 +1,5 @@
 import { getDomain } from "tldts";
+import { BAN_WALK_LABELS } from "./banned.ts";
 
 // The third-party blocklists synced into KV as `banned:<domain>` keys, plus the
 // parsing and guards every feed goes through. Kept free of Worker imports so
@@ -138,7 +139,7 @@ export function applyGuards(domains: readonly string[]): {
 	const accepted: string[] = [];
 	const rejected: string[] = [];
 	for (const domain of domains) {
-		if (isNeverAutoBanned(domain) || isPublicSuffix(domain)) {
+		if (domain.split(".").length > BAN_WALK_LABELS || isNeverAutoBanned(domain) || isPublicSuffix(domain)) {
 			rejected.push(domain);
 		} else {
 			accepted.push(domain);

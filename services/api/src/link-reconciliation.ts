@@ -2,6 +2,7 @@ import { links } from "@uwu/db/schema";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { isBannedHostname, isBannedPath } from "./banned";
+import { canonicalHostname } from "./normalize";
 import type { Env } from "./worker";
 
 type LinkRow = typeof links.$inferSelect;
@@ -53,7 +54,7 @@ export async function reconcileLinkState(env: LinkStorage, slug: string): Promis
 async function isBannedDestination(kv: KVNamespace, url: string): Promise<boolean> {
 	if (!URL.canParse(url)) return false;
 	const destination = new URL(url);
-	return isBannedPath(destination.pathname) || (await isBannedHostname(kv, destination.hostname));
+	return isBannedPath(destination.pathname) || (await isBannedHostname(kv, canonicalHostname(destination.hostname)));
 }
 
 async function removeLinkKv(env: Pick<Env, "UWU" | "CLICKS" | "CLICK_COUNTER">, row: LinkRow): Promise<void> {
@@ -136,7 +137,7 @@ export async function markDomainLinksForDeletion(db: D1Database, domains: readon
 
 function urlIsUnderDomain(url: string, domain: string): boolean {
 	if (!URL.canParse(url)) return false;
-	const hostname = new URL(url).hostname;
+	const hostname = canonicalHostname(new URL(url).hostname);
 	return hostname === domain || hostname.endsWith(`.${domain}`);
 }
 

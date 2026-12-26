@@ -97,7 +97,7 @@ describe("link reconciliation", () => {
 	it("deletes a pending row whose destination was banned instead of publishing it", async () => {
 		await env.UWU.put("banned:late.example", "1");
 		try {
-			await drizzle(env.DB).insert(links).values({ slug: "late", url: "https://www.late.example/x", source: "web-anon", lifecycleState: "pending_publish", urlHash: "late-hash" }).run();
+			await drizzle(env.DB).insert(links).values({ slug: "late", url: "https://www.late.example./x", source: "web-anon", lifecycleState: "pending_publish", urlHash: "late-hash" }).run();
 			await reconcileLinkState(env, "late");
 			expect(await env.UWU.get("late")).toBeNull();
 			expect(await env.UWU.get("urlmap:late-hash")).toBeNull();

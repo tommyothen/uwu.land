@@ -183,21 +183,28 @@ test("banned.mjs list sorts bans by value from plain bulk get output", () => {
 // isBannedHostname only ever looks up lowercase punycode keys, so any other
 // spelling would write a key that can never match.
 test("banned.mjs writes the hostname the worker sees", () => {
-	const lowered = runWithStub("banned.mjs", ["ban", "EVIL.Example.com"]);
-	assert.equal(lowered.status, 0);
-	assert.match(lowered.stdout, /banned:evil\.example\.com /);
-
-	const unicode = runWithStub("banned.mjs", ["ban", "пример.рф"]);
-	assert.equal(unicode.status, 0);
-	assert.match(unicode.stdout, /banned:xn--e1afmkfd\.xn--p1ai /);
+	for (const [input, hostname] of [
+		["EVIL.Example.com.", "evil.example.com"],
+		["пример.рф", "xn--e1afmkfd.xn--p1ai"],
+		["customer.co.ke", "customer.co.ke"],
+		["someone.github.io", "someone.github.io"],
+		["a.b.c.evil.example", "a.b.c.evil.example"]
+	]) {
+		const result = runWithStub("banned.mjs", ["ban", input]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.ok(result.stdout.includes(`banned:${hostname} `));
+	}
 });
 
-test("banned.mjs bans a single site under a public suffix", () => {
-	for (const domain of ["customer.co.ke", "someone.github.io"]) {
-		const result = runWithStub("banned.mjs", ["ban", domain]);
-		assert.equal(result.status, 0);
-		assert.match(result.stdout, new RegExp(`banned:${domain.replaceAll(".", "\\.")} `));
-	}
+test("banned.mjs refuses unreachable bans but still removes legacy keys", () => {
+	const deep = "a.b.c.d.evil.example";
+	const refused = runWithStub("banned.mjs", ["ban", deep]);
+	assert.equal(refused.status, 1);
+	assert.match(refused.stderr, /last 5 labels/);
+	assert.equal(refused.stdout, "");
+	const removed = runWithStub("banned.mjs", ["unban", deep]);
+	assert.equal(removed.status, 0);
+	assert.ok(removed.stdout.includes(`key delete --binding UWU banned:${deep} `));
 });
 
 test("banned.mjs unban deletes the key ban wrote and the raw legacy key", () => {
@@ -259,7 +266,7 @@ else console.log(command);`,
 });
 
 const domainRows = [
-	{ slug: "apex", url: "https://evil.example/a" },
+	{ slug: "apex", url: "https://evil.example./a" },
 	{ slug: "sub", url: "https://www.evil.example/b" },
 	{ slug: "lookalike", url: "https://evil.example.org/c" },
 	{ slug: "mention", url: "https://safe.example/?next=evil.example" }
@@ -272,7 +279,7 @@ test("banned.mjs hands existing links on the domain to the reconciler", () => {
 	// Each slug is matched with the URL that was read, so a reused slug is spared.
 	assert.match(
 		update ?? "",
-		/\(slug = 'apex' AND url = 'https:\/\/evil\.example\/a'\) OR \(slug = 'sub' AND url = 'https:\/\/www\.evil\.example\/b'\)\)/
+		/\(slug = 'apex' AND url = 'https:\/\/evil\.example\.\/a'\) OR \(slug = 'sub' AND url = 'https:\/\/www\.evil\.example\/b'\)\)/
 	);
 	assert.doesNotMatch(update ?? "", /lookalike|mention/);
 });

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FEED_SOURCES } from "../src/ban-feeds.ts";
+import { BAN_WALK_LABELS } from "../src/banned.ts";
 import { linkPagesOnDomains, markForDeletion, parseBannableDomain, parseHostname } from "./domain-sweep.mjs";
 import { bannedKeyNames, captureWrangler, runWrangler } from "./wrangler.mjs";
 
@@ -29,6 +30,11 @@ if (action === "ban" && domain === null) {
 	console.error(
 		`Refusing to ban "${argument}": pass a full domain (e.g. evil.example.com). A bare public suffix would target every domain under it.`
 	);
+	process.exit(1);
+}
+
+if (domain !== null && domain.split(".").length > BAN_WALK_LABELS) {
+	console.error(`Refusing to ban "${domain}": hostname checks only cover the last ${BAN_WALK_LABELS} labels.`);
 	process.exit(1);
 }
 
