@@ -1,5 +1,3 @@
-export const CREATE_WINDOW_SECONDS = 86_400;
-
 export interface RateLimiter {
 	limit(key: string): Promise<RateLimitResult>;
 }

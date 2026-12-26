@@ -4,7 +4,6 @@ import { TERMINAL_STATUS_SQL } from "./billing-shared";
 import { isDeletedUser } from "./deletion";
 import { emailIdentityHash } from "./identity";
 import { hashKey } from "./keys";
-import { CREATE_WINDOW_SECONDS } from "./rate-limit";
 import { isRecord, readJson } from "./request-utils";
 import { cancelStripeSubscription } from "./stripe-cancel";
 import type { Env } from "./worker";
@@ -351,10 +350,10 @@ async function finishDeletion(env: Env, event: UserDeletedEvent): Promise<void> 
 		"SELECT email_hash, processed_at FROM account_tombstones JOIN clerk_webhook_events ON event_id = id WHERE event_id = ?"
 	).bind(event.eventId).first<{ email_hash: string; processed_at: number }>();
 	// A new account may already be using this email by the time Clerk retries.
-	// Only clear a daily window that started before the original deletion.
+	// Keep any window charged since the original deletion.
 	if (tombstone !== null) {
 		await env.ENFORCEMENT.getByName(`identity:${tombstone.email_hash}`)
-			.clearStoredState(tombstone.processed_at + CREATE_WINDOW_SECONDS * 1000);
+			.clearStoredState(tombstone.processed_at);
 	}
 	await env.ENFORCEMENT.getByName(`user:${event.userId}`).clearStoredState();
 	await env.DB.prepare("UPDATE clerk_webhook_events SET cleanup_pending = 0 WHERE id = ?")

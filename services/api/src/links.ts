@@ -29,7 +29,7 @@ import { errorResponse } from "./errors";
 import { hashKey } from "./keys";
 import { reconcileLink } from "./link-reconciliation";
 import { canonicalHostname, normalizeUrl } from "./normalize";
-import { CREATE_WINDOW_SECONDS, DurableObjectFixedWindow } from "./rate-limit";
+import { DurableObjectFixedWindow } from "./rate-limit";
 import { readJson } from "./request-utils";
 import {
 	generateSlug,
@@ -48,6 +48,7 @@ const createLinkSchema = z.object({
 	turnstile_token: z.string().max(2048).optional()
 });
 
+const CREATE_WINDOW_SECONDS = 86_400;
 const LIST_PAGE_SIZE = 25;
 const ANON_CREATE_ATTEMPTS = 3;
 const RANDOM_SLUG_ATTEMPTS = 20;
