@@ -8,6 +8,7 @@ import {
 	accountTombstones,
 	clerkWebhookEvents,
 	deletedUsers,
+	stripeLifetimePurchases,
 	stripeSubscriptions,
 	stripeWebhookEvents
 } from "@uwu/db/schema";
@@ -24,6 +25,23 @@ import { resetD1 } from "./helpers/d1";
 beforeEach(async () => {
 	await resetD1(env.DB);
 });
+
+async function runDailyCron(scheduledTime: number, stripeFetch?: typeof fetch) {
+	const scheduled = createWorker({ stripeFetch }).scheduled;
+	if (!scheduled) throw new Error("Worker scheduled handler is missing");
+	const ctx = createExecutionContext();
+	vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
+	try {
+		await scheduled(
+			createScheduledController({ cron: "0 6 * * *", scheduledTime }),
+			stripeFetch ? { ...env, STRIPE_SECRET_KEY: "sk_test_sweep" } : env,
+			ctx
+		);
+		await waitOnExecutionContext(ctx);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+}
 
 describe("scheduled maintenance", () => {
 	it.each([
@@ -78,26 +96,7 @@ describe("scheduled maintenance", () => {
 				}
 			])
 			.run();
-		vi.stubGlobal(
-			"fetch",
-			vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }))
-		);
-
-		try {
-			const scheduled = createWorker().scheduled;
-			if (scheduled === undefined) {
-				throw new Error("Worker scheduled handler is missing");
-			}
-			const ctx = createExecutionContext();
-			await scheduled(
-				createScheduledController({ cron: "0 6 * * *", scheduledTime: now }),
-				env as Env,
-				ctx
-			);
-			await waitOnExecutionContext(ctx);
-		} finally {
-			vi.unstubAllGlobals();
-		}
+		await runDailyCron(now);
 
 		expect(await db.select().from(accountTombstones).all()).toMatchObject([
 			{ eventId: "delete_recent", emailHash: "recent_hash" }
@@ -130,29 +129,7 @@ describe("scheduled maintenance", () => {
 				has_more: false
 			});
 		});
-		vi.stubGlobal(
-			"fetch",
-			vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }))
-		);
-
-		try {
-			const scheduled = createWorker({ stripeFetch }).scheduled;
-			if (scheduled === undefined) {
-				throw new Error("Worker scheduled handler is missing");
-			}
-			const ctx = createExecutionContext();
-			await scheduled(
-				createScheduledController({
-					cron: "0 6 * * *",
-					scheduledTime: Date.now()
-				}),
-				{ ...env, STRIPE_SECRET_KEY: "sk_test_sweep" } as Env,
-				ctx
-			);
-			await waitOnExecutionContext(ctx);
-		} finally {
-			vi.unstubAllGlobals();
-		}
+		await runDailyCron(Date.now(), stripeFetch);
 
 		expect(cancelRequests).toEqual([
 			"https://api.stripe.com/v1/subscriptions/sub_orphan"
@@ -168,6 +145,7 @@ describe("scheduled maintenance", () => {
 			.insert(stripeWebhookEvents)
 			.values([
 				{ id: "evt_expired", eventTimestamp: 1, processedAt: expired },
+				{ id: "evt_lifetime", eventTimestamp: 1, processedAt: expired },
 				{ id: "evt_referenced", eventTimestamp: 1, processedAt: expired },
 				{ id: "evt_recent", eventTimestamp: 1, processedAt: recent }
 			])
@@ -184,6 +162,16 @@ describe("scheduled maintenance", () => {
 				eventId: "evt_referenced"
 			})
 			.run();
+		await db.insert(stripeLifetimePurchases).values({
+			id: "cs_kept",
+			paymentIntentId: "pi_kept",
+			customerId: "cus_lifetime",
+			priceId: "price_lifetime",
+			userId: "user_lifetime",
+			status: "paid",
+			eventTimestamp: 1,
+			eventId: "evt_lifetime"
+		}).run();
 		await db
 			.insert(clerkWebhookEvents)
 			.values([
@@ -195,29 +183,11 @@ describe("scheduled maintenance", () => {
 			.insert(deletedUsers)
 			.values({ userId: "user_long_gone", deletedAt: expired })
 			.run();
-		vi.stubGlobal(
-			"fetch",
-			vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }))
-		);
-
-		try {
-			const scheduled = createWorker().scheduled;
-			if (scheduled === undefined) {
-				throw new Error("Worker scheduled handler is missing");
-			}
-			const ctx = createExecutionContext();
-			await scheduled(
-				createScheduledController({ cron: "0 6 * * *", scheduledTime: now }),
-				env as Env,
-				ctx
-			);
-			await waitOnExecutionContext(ctx);
-		} finally {
-			vi.unstubAllGlobals();
-		}
+		await runDailyCron(now);
 
 		const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
 		expect(ids(await db.select().from(stripeWebhookEvents).all())).toEqual([
+			"evt_lifetime",
 			"evt_recent",
 			"evt_referenced"
 		]);
