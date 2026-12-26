@@ -156,18 +156,21 @@ describe("anonymous link creation", () => {
 		expect(redirect.headers.get("location")).toBe("https://example.com/ok");
 	});
 
-	it("rejects anonymous custom slugs", async () => {
-		const response = await workerFetch(
-			createRequest({ url: "https://example.com/ok", slug: "custom" }),
-			env as Env,
-			createExecutionContext()
-		);
-		const body = await response.json<{ code: string; message: string }>();
+	it.each([{ slug: "custom" }, { external_ref: "campaign" }])(
+		"rejects anonymous creates with %o",
+		async (fields) => {
+			const response = await workerFetch(
+				createRequest({ url: "https://example.com/ok", ...fields }),
+				env as Env,
+				createExecutionContext()
+			);
+			const body = await response.json<{ code: string; message: string }>();
 
-		expect(response.status).toBe(403);
-		expect(body.code).toBe("forbidden");
-		expect(body.message).toBe("Custom slugs need an account. Coming soon.");
-	});
+			expect(response.status).toBe(403);
+			expect(body.code).toBe("forbidden");
+			expect(body.message).toBe("Custom slugs and external references require an account.");
+		}
+	);
 
 	it("rejects banned domains", async () => {
 		await env.UWU.put("banned:example.com", "1");

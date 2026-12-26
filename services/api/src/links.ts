@@ -117,14 +117,15 @@ export async function createLink(
 		return tier;
 	}
 
-	if (parsed.data.slug !== undefined || parsed.data.external_ref !== undefined) {
-		if (auth.kind === "anon") {
-			return errorResponse(
-				403,
-				"forbidden",
-				"Custom slugs need an account. Coming soon."
-			);
-		}
+	if (
+		auth.kind === "anon" &&
+		(parsed.data.slug !== undefined || parsed.data.external_ref !== undefined)
+	) {
+		return errorResponse(
+			403,
+			"forbidden",
+			"Custom slugs and external references require an account."
+		);
 	}
 
 	const destination = new URL(parsed.data.url);
