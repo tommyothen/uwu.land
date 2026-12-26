@@ -1,4 +1,4 @@
-import { A, H2, LegalPage, LI, P, UL } from "@/components/legal-page";
+import { A, H2, LegalPage, P, UL } from "@/components/legal-page";
 import type { Route } from "./+types/refunds";
 
 export const meta: Route.MetaFunction = () => [
@@ -71,12 +71,12 @@ export default function RefundsPage() {
 				refund them without a fight:
 			</P>
 			<UL>
-				<LI>Accidental or duplicate charges.</LI>
-				<LI>Obvious billing errors.</LI>
-				<LI>
+				<li>Accidental or duplicate charges.</li>
+				<li>Obvious billing errors.</li>
+				<li>
 					A charge that lands right after a renewal you did not intend, for
 					example when you meant to cancel and the renewal beat you to it.
-				</LI>
+				</li>
 			</UL>
 			<P>
 				Email <A href="mailto:support@uwu.land">support@uwu.land</A> within 30

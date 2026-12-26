@@ -1,4 +1,4 @@
-import { A, C, H2, LegalPage, LI, P, UL } from "@/components/legal-page";
+import { A, C, H2, LegalPage, P, UL } from "@/components/legal-page";
 import type { Route } from "./+types/privacy";
 
 export const meta: Route.MetaFunction = () => [
@@ -134,20 +134,20 @@ export default function PrivacyPage() {
 				is for:
 			</P>
 			<UL>
-				<LI>
+				<li>
 					<strong>Contract</strong>, to run your account and your First-Class
 					subscription.
-				</LI>
-				<LI>
+				</li>
+				<li>
 					<strong>Legitimate interests</strong>, to deliver redirects, keep the
 					service secure, prevent abuse, and understand basic aggregate usage.
 					These interests are balanced against your rights and kept to the
 					minimum data needed.
-				</LI>
-				<LI>
+				</li>
+				<li>
 					<strong>Legal obligation</strong>, to keep limited billing records for
 					tax and to respond to lawful requests.
-				</LI>
+				</li>
 			</UL>
 
 			<H2 id="processors">Who else handles your data</H2>

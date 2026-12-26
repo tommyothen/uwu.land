@@ -1,4 +1,4 @@
-import { A, C, H2, LegalPage, LI, OL, P, UL } from "@/components/legal-page";
+import { A, C, H2, LegalPage, OL, P, UL } from "@/components/legal-page";
 import type { Route } from "./+types/acceptable-use";
 
 export const meta: Route.MetaFunction = () => [
@@ -23,32 +23,32 @@ export default function AcceptableUsePage() {
 			<H2 id="prohibited">What you may not link to</H2>
 			<P>Do not create links that point to, or are used for:</P>
 			<UL>
-				<LI>Phishing or credential harvesting.</LI>
-				<LI>Malware, viruses, or other harmful code.</LI>
-				<LI>
+				<li>Phishing or credential harvesting.</li>
+				<li>Malware, viruses, or other harmful code.</li>
+				<li>
 					Child sexual abuse material. Zero tolerance: material we reasonably
 					believe to be CSAM is disabled and reported where legally required or
 					appropriate.
-				</LI>
-				<LI>
+				</li>
+				<li>
 					Content or activity that is illegal under the law of England and Wales
 					or the law that applies to you.
-				</LI>
-				<LI>Spam or mass unsolicited promotion.</LI>
-				<LI>
+				</li>
+				<li>Spam or mass unsolicited promotion.</li>
+				<li>
 					Deceptive or scam destinations, including pages that impersonate other
 					sites or people.
-				</LI>
-				<LI>Doxxing, harassment, or threats against anyone.</LI>
-				<LI>Content that incites violence.</LI>
-				<LI>
+				</li>
+				<li>Doxxing, harassment, or threats against anyone.</li>
+				<li>Content that incites violence.</li>
+				<li>
 					Piracy or "warez", meaning unauthorised copies of copyrighted
 					material.
-				</LI>
-				<LI>Attempts to probe, bypass, or attack anyone else's security.</LI>
-				<LI>
+				</li>
+				<li>Attempts to probe, bypass, or attack anyone else's security.</li>
+				<li>
 					uwu.land itself or its subdomains, used to nest or loop redirects.
-				</LI>
+				</li>
 			</UL>
 			<P>
 				A destination that starts clean and later turns into one of the above is
@@ -61,26 +61,26 @@ export default function AcceptableUsePage() {
 				more of the following measures:
 			</P>
 			<OL>
-				<LI>
+				<li>
 					Blocking a destination. Known-bad destinations are refused at creation
 					time with a <C>url_banned</C> response, and existing links to them can
 					be purged.
-				</LI>
-				<LI>
+				</li>
+				<li>
 					Temporary request blocks. Repeated attempts to create links to an
 					already-blocked destination earn the requesting IP a temporary block
 					(about 24 hours). We do not attach the creator's IP to individual
 					links, so this applies to repeated abusive attempts, not to a single
 					link reported later.
-				</LI>
-				<LI>
+				</li>
+				<li>
 					Link removal. Individual links that violate this policy are removed,
 					whether they were created anonymously or from an account.
-				</LI>
-				<LI>
+				</li>
+				<li>
 					Account suspension or termination. Serious or repeat violations can end
 					an account.
-				</LI>
+				</li>
 			</OL>
 			<P>
 				We act as soon as reasonably practicable after reviewing a report, and we

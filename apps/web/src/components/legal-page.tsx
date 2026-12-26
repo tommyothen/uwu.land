@@ -64,10 +64,6 @@ export function OL({ children }: { children: ReactNode }) {
 	);
 }
 
-export function LI({ children }: { children: ReactNode }) {
-	return <li>{children}</li>;
-}
-
 /** Inline code, hard-edged riso chip to match the docs page. */
 export function C({ children }: { children: ReactNode }) {
 	return (
