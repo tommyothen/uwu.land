@@ -1,7 +1,6 @@
 import { verifyWebhook } from "@clerk/backend/webhooks";
 import type { Context } from "hono";
 import { TERMINAL_STATUS_SQL } from "./billing-shared";
-import { isDeletedUser } from "./deletion";
 import { emailIdentityHash } from "./identity";
 import { hashKey } from "./keys";
 import { isRecord, readJson } from "./request-utils";
@@ -22,7 +21,7 @@ const SEVEN_DAYS_SECONDS = 7 * 86_400;
 // us doing that on the word of an unauthenticated caller.
 const MAX_WEBHOOK_BODY_BYTES = 1_048_576;
 
-export interface UserUpsertEvent {
+interface UserUpsertEvent {
 	type: "user.created" | "user.updated";
 	eventId: string;
 	eventTimestamp: number;
@@ -206,46 +205,11 @@ async function applyUserUpsertEvent(
 ): Promise<void> {
 	const nowMs = Date.now();
 	const nowSeconds = Math.floor(nowMs / 1000);
-	if (await isDeletedUser(db, event.userId)) {
-		// A late or retried upsert must not resurrect a deleted account. Still
-		// record the event so redelivery stays idempotent.
-		await db
-			.prepare(
-				"INSERT INTO clerk_webhook_events (id, event_timestamp, processed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING"
-			)
-			.bind(event.eventId, event.eventTimestamp, nowMs)
-			.run();
-		return;
-	}
 	const emailHash =
 		event.email === null ? null : await emailIdentityHash(event.email);
-	let shouldLimit = false;
-	if (event.type === "user.created" && emailHash !== null) {
-		const tombstones = await db
-			.prepare(
-				"SELECT COUNT(*) AS count FROM account_tombstones WHERE email_hash = ? AND deleted_at >= ?"
-			)
-			.bind(emailHash, nowSeconds - ACCOUNT_TOMBSTONE_WINDOW_SECONDS)
-			.first<{ count: number }>();
-		shouldLimit = (tombstones?.count ?? 0) >= 2;
-	}
 
-	await applyUserUpsertWrites(db, event, emailHash, shouldLimit, nowMs);
-}
-
-// The write half of a user upsert. A deletion can commit between the
-// isDeletedUser fast path above and this batch, so every statement folds the
-// deleted_users guard into itself: the write is atomic against that race and
-// cannot resurrect a deleted account. Exported so the race test can run it
-// with the deletion already committed.
-export async function applyUserUpsertWrites(
-	db: D1Database,
-	event: UserUpsertEvent,
-	emailHash: string | null,
-	shouldLimit: boolean,
-	nowMs: number
-): Promise<void> {
-	const nowSeconds = Math.floor(nowMs / 1000);
+	// Record even late deliveries. Both user writes must honour a deletion
+	// that committed between the replay check and this batch.
 	const statements = [
 		db
 			.prepare(
@@ -258,13 +222,26 @@ export async function applyUserUpsertWrites(
 			)
 			.bind(event.userId, nowSeconds, emailHash, event.userId)
 	];
-	if (shouldLimit) {
+	if (event.type === "user.created" && emailHash !== null) {
 		statements.push(
 			db
 				.prepare(
-					"UPDATE users SET limited_until = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?)"
+					`UPDATE users SET limited_until = ?
+					WHERE id = ?
+						AND NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?)
+						AND EXISTS (
+							SELECT 1 FROM account_tombstones
+							WHERE email_hash = ? AND deleted_at >= ?
+							LIMIT 1 OFFSET 1
+						)`
 				)
-				.bind(nowSeconds + SEVEN_DAYS_SECONDS, event.userId, event.userId)
+				.bind(
+					nowSeconds + SEVEN_DAYS_SECONDS,
+					event.userId,
+					event.userId,
+					emailHash,
+					nowSeconds - ACCOUNT_TOMBSTONE_WINDOW_SECONDS
+				)
 		);
 	}
 	await db.batch(statements);
