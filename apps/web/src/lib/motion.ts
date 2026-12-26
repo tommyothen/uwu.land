@@ -12,7 +12,7 @@ export function prefersReducedMotion(): boolean {
 }
 
 /**
- * Fetches gsap once, shared by every animated surface on the page. Reduced-motion
+ * Shares the GSAP import across surfaces and retries after failure. Reduced-motion
  * visitors and the server must never pay for the bundle, so those cases resolve
  * null without importing and without caching the refusal. Call this from a user
  * interaction, not from mount.
@@ -24,7 +24,10 @@ export function loadGsap(): Promise<Gsap | null> {
 			loaded = module.gsap;
 			return loaded;
 		})
-		.catch(() => null);
+		.catch(() => {
+			pending = null;
+			return null;
+		});
 	return pending;
 }
 

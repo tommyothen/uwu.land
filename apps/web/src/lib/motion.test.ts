@@ -1,18 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getGsap, loadGsap, prefersReducedMotion } from "./motion";
-
-function setReducedMotion(reduced: boolean) {
-	window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-		matches: reduced,
-		media: query,
-		onchange: null,
-		addEventListener: vi.fn(),
-		removeEventListener: vi.fn(),
-		addListener: vi.fn(),
-		removeListener: vi.fn(),
-		dispatchEvent: vi.fn()
-	}));
-}
+import { setReducedMotion } from "./motion-test-utils";
 
 afterEach(() => {
 	setReducedMotion(false);
@@ -28,11 +16,30 @@ describe("motion loader", () => {
 
 	it("resolves null without fetching gsap under reduced motion", async () => {
 		setReducedMotion(true);
-		await expect(loadGsap()).resolves.toBeNull();
+		const imported = vi.fn();
+		vi.doMock("gsap", () => {
+			imported();
+			throw new Error("unexpected import");
+		});
+		try {
+			await expect(loadGsap()).resolves.toBeNull();
+			expect(imported).not.toHaveBeenCalled();
+		} finally {
+			vi.doUnmock("gsap");
+		}
 	});
 
-	it("caches one gsap instance and exposes it synchronously afterwards", async () => {
+	it("retries a failed import and shares the successful instance", async () => {
 		setReducedMotion(false);
+		vi.doMock("gsap", () => {
+			throw new Error("chunk unavailable");
+		});
+		try {
+			await expect(loadGsap()).resolves.toBeNull();
+			expect(getGsap()).toBeNull();
+		} finally {
+			vi.doUnmock("gsap");
+		}
 		const first = loadGsap();
 		expect(loadGsap()).toBe(first);
 
