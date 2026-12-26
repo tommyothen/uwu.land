@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLink, UwuApiError } from "@/lib/api";
 import { getGsap, loadGsap, prefersReducedMotion } from "@/lib/motion";
+import { setReducedMotion } from "@/lib/motion-test-utils";
 import { loadQrStamp } from "@/lib/qr-stamp-loader";
 import { ClerkAuthProvider } from "@/lib/session";
 import { useTurnstile } from "@/lib/turnstile";
@@ -77,19 +78,6 @@ function gsapStub(): Gsap {
 		fromTo: vi.fn(),
 		set: vi.fn()
 	} as unknown as Gsap;
-}
-
-function setReducedMotion(reduced: boolean) {
-	window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-		matches: reduced,
-		media: query,
-		onchange: null,
-		addEventListener: vi.fn(),
-		removeEventListener: vi.fn(),
-		addListener: vi.fn(),
-		removeListener: vi.fn(),
-		dispatchEvent: vi.fn()
-	}));
 }
 
 const link = {
@@ -487,6 +475,20 @@ describe("ShortenBox submit choreography", () => {
 });
 
 describe("ShortenBox motion loading", () => {
+	it("retries a failed animation load on refocus, never on every keystroke", async () => {
+		loadGsapMock.mockResolvedValueOnce(null);
+		render(<ShortenBox />);
+		const input = screen.getByLabelText(/url/i);
+		fireEvent.focus(input);
+		await flush();
+		fireEvent.change(input, { target: { value: "https://example.com" } });
+		expect(loadGsapMock).toHaveBeenCalledTimes(1);
+		fireEvent.blur(input);
+		fireEvent.focus(input);
+		await flush();
+		expect(loadGsapMock).toHaveBeenCalledTimes(2);
+	});
+
 	it("requests no animation bundle until the input is touched", async () => {
 		render(<ShortenBox />);
 		expect(loadGsapMock).not.toHaveBeenCalled();

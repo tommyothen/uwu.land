@@ -146,7 +146,7 @@ export function ShortenBox() {
 	const gsapRef = useRef<Gsap | null>(null);
 	const ctxRef = useRef<GsapContext | null>(null);
 	const mounted = useRef(true);
-	const warmed = useRef(false);
+	const warmup = useRef<"cold" | "started" | "retry">("cold");
 
 	const clearAnimations = useCallback(() => {
 		if (planeTimer.current !== null) clearTimeout(planeTimer.current);
@@ -183,8 +183,8 @@ export function ShortenBox() {
 	// asked for reduced motion skips gsap. Anyone who submits before gsap lands
 	// takes the no-animation path below.
 	function warmUp() {
-		if (warmed.current) return;
-		warmed.current = true;
+		if (warmup.current === "started") return;
+		warmup.current = "started";
 		requestQrStamp();
 		const ready = getGsap();
 		if (ready) {
@@ -192,7 +192,9 @@ export function ShortenBox() {
 			return;
 		}
 		void loadGsap().then((gsap) => {
-			if (gsap && mounted.current) attachGsap(gsap);
+			if (!mounted.current) return;
+			if (gsap) attachGsap(gsap);
+			else if (!prefersReducedMotion()) warmup.current = "retry";
 		});
 	}
 
@@ -447,7 +449,7 @@ export function ShortenBox() {
 							value={url}
 							onFocus={warmUp}
 							onChange={(event) => {
-								warmUp();
+								if (warmup.current === "cold") warmUp();
 								setUrl(event.target.value);
 							}}
 							placeholder="https://verylongsite.com/a/really/long/path"
