@@ -7,12 +7,12 @@ import { apiKeys, links, users } from "@uwu/db/schema";
 import { TIERS } from "@uwu/shared";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { recordBannedAttempt } from "../src/abuse";
 import { hashKey } from "../src/keys";
 import type { Env } from "../src/worker";
 import { createWorker } from "../src/worker";
-import { resetD1 } from "./helpers/d1";
+import { observeD1, resetD1 } from "./helpers/d1";
 import { clearKv } from "./helpers/kv";
 import { type TestFetch, workerFetch } from "./helpers/worker";
 
@@ -621,8 +621,9 @@ describe("anonymous link creation", () => {
 		);
 	});
 
-	it("returns a retryable pending response when a deleted row still holds the url hash", async () => {
+	it.each(["populated", "missing"])("defers creation during deletion with %s KV entries", async (state) => {
 		const url = "https://example.com/pending-delete";
+		const urlHash = await hashKey(url);
 		await drizzle(env.DB)
 			.insert(links)
 			.values({
@@ -632,17 +633,28 @@ describe("anonymous link creation", () => {
 				externalRef: null,
 				source: "web-anon",
 				lifecycleState: "pending_delete",
-				urlHash: await hashKey(url)
+				urlHash
 			})
 			.run();
 
+		if (state === "populated") {
+			await env.UWU.put(`urlmap:${urlHash}`, "stale");
+			await env.UWU.put("stale", url);
+		}
+
+		const statements: string[] = [];
+		const reads = vi.spyOn(env.UWU, "get");
 		const response = await workerFetch(
 			createRequest({ url }, "203.0.113.85"),
-			env as Env,
+			observeD1((query) => statements.push(query)),
 			createExecutionContext()
 		);
 		const body = await response.json<{ code: string }>();
 
+		const keys = reads.mock.calls.map(([key]) => key);
+		reads.mockRestore();
+		expect(keys).toEqual(["banned:example.com"]);
+		expect(statements).toHaveLength(1);
 		expect(response.status).toBe(503);
 		expect(body.code).toBe("publication_pending");
 	});
@@ -1008,7 +1020,7 @@ describe("anonymous link creation", () => {
 		expect(redirect.headers.get("location")).toBe("https://example.com/app#/b");
 	});
 
-	it("does not reuse a legacy link hashed without its fragment", async () => {
+	it.each(["active", "pending_delete"] as const)("does not reuse a %s legacy link hashed without its fragment", async (lifecycleState) => {
 		// Rows hashed before fragments joined the dedupe key share a hash with
 		// the fragment-less URL, but redirect to the fragment.
 		const legacyHash = await hashKey("https://example.com/legacy");
@@ -1020,7 +1032,7 @@ describe("anonymous link creation", () => {
 				ownerId: null,
 				externalRef: null,
 				source: "web-anon",
-				lifecycleState: "active",
+				lifecycleState,
 				urlHash: legacyHash
 			})
 			.run();
