@@ -287,7 +287,12 @@ if (!res.ok) {
 }
 console.log(data.short_url);`}</Code>
 				<p className="mt-3 text-sm text-muted-foreground">
-					A 201 returns <code>slug</code>, <code>short_url</code> and <code>url</code>.
+					A 201 returns <code>slug</code>, <code>short_url</code> and <code>url</code>. If
+					the destination is banned during publication, POST returns 400{" "}
+					<code>url_banned</code>. If the link is deleted before publication, POST
+					returns 404 <code>not_found</code>. A 503 <code>publication_pending</code> means
+					publication is unconfirmed. Check your links before creating another.
+					Anonymous retries count towards your daily limit.
 				</p>
 
 				<H2 id="list-links">List your links</H2>

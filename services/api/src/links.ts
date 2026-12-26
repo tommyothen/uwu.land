@@ -231,8 +231,7 @@ export async function createLink(
 		return errorResponse(409, "slug_taken", "Slug is already taken.");
 	}
 
-	try { await reconcileLink(c.env, { slug }); } catch { return publicationPending(); }
-	return createdLinkResponse(slug, destination.toString());
+	return publishLink(c.env, slug, destination.toString());
 }
 
 export async function listLinks(
@@ -572,8 +571,7 @@ async function anonymousLink(
 			continue;
 		}
 
-		try { await reconcileLink(env, { slug }); } catch { return publicationPending(); }
-		return createdLinkResponse(slug, destination.toString());
+		return publishLink(env, slug, destination.toString());
 	}
 
 	throw new Error("Unable to create an anonymous link");
@@ -610,9 +608,8 @@ async function dedupeAnonymousLink(
 	}
 	if (reserved !== undefined) {
 		if (reserved.lifecycleState === "pending_publish" || (await env.UWU.get(reserved.slug)) === null) {
-			const pending = { ...reserved, lifecycleState: "pending_publish" as const };
 			if (reserved.lifecycleState === "active") await drizzle(env.DB).update(linksTable).set({ lifecycleState: "pending_publish" }).where(and(eq(linksTable.slug, reserved.slug), eq(linksTable.lifecycleState, "active"))).run();
-			try { await reconcileLink(env, pending); } catch { return publicationPending(); }
+			return publishLink(env, reserved.slug, reserved.url);
 		}
 		return createdLinkResponse(reserved.slug, reserved.url);
 	}
@@ -789,6 +786,18 @@ function base64UrlDecode(value: string): string {
 		"="
 	);
 	return atob(padded);
+}
+
+async function publishLink(env: Env, slug: string, url: string): Promise<Response> {
+	try {
+		const outcome = await reconcileLink(env, { slug });
+		if (outcome === "banned") return errorResponse(400, "url_banned", "URL is banned.");
+		if (outcome === "deleted") return errorResponse(404, "not_found", "Link was deleted before publication.");
+		// Mid-deploy, an object still on the old code publishes but returns nothing.
+		return createdLinkResponse(slug, url);
+	} catch {
+		return publicationPending();
+	}
 }
 
 function createdLinkResponse(slug: string, url: string): Response {

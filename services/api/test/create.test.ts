@@ -662,6 +662,22 @@ describe("anonymous link creation", () => {
 		expect(body.code).toBe("publication_pending");
 	});
 
+	it("does not return a short URL when deletion wins before publication", async () => {
+		await env.DB.prepare(`CREATE TRIGGER delete_before_publish AFTER INSERT ON links
+			BEGIN DELETE FROM links WHERE slug = NEW.slug; END`).run();
+		try {
+			const response = await workerFetch(
+				createRequest({ url: "https://example.com/withdrawn" }),
+				env,
+				createExecutionContext()
+			);
+			expect(response.status).toBe(404);
+			await expect(response.json()).resolves.toMatchObject({ code: "not_found" });
+		} finally {
+			await env.DB.prepare("DROP TRIGGER delete_before_publish").run();
+		}
+	});
+
 	it("recovers when a generated slug is reserved in D1 but missing from KV", async () => {
 		await drizzle(env.DB)
 			.insert(links)

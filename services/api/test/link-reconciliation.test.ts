@@ -46,9 +46,9 @@ describe("link reconciliation", () => {
 		await drizzle(env.DB).insert(links).values({ slug: "stale", url: "https://example.com", source: "web-anon", lifecycleState: "pending_publish" }).run();
 		const pending = await row("stale");
 		await drizzle(env.DB).update(links).set({ lifecycleState: "pending_delete" }).where(eq(links.slug, pending.slug)).run();
-		await reconcileLink(env as Env, pending);
+		expect(await reconcileLink(env, pending)).toBe("deleted");
 		expect(await env.UWU.get(pending.slug)).toBeNull();
-		await reconcileLink(env as Env, pending);
+		expect(await reconcileLink(env, pending)).toBe("deleted");
 		expect(await env.UWU.get(pending.slug)).toBeNull();
 	});
 
@@ -71,7 +71,7 @@ describe("link reconciliation", () => {
 			await put(...args);
 		});
 		try {
-			await reconcileLinkState(env, "racing");
+			expect(await reconcileLinkState(env, "racing")).toBe("deleted");
 			expect(await env.UWU.get("racing")).toBeNull();
 			expect(await env.UWU.get("urlmap:racing-hash")).toBeNull();
 			expect(await drizzle(env.DB).select().from(links).where(eq(links.slug, "racing")).get()).toBeUndefined();
@@ -98,7 +98,7 @@ describe("link reconciliation", () => {
 		await env.UWU.put("banned:late.example", "1");
 		try {
 			await drizzle(env.DB).insert(links).values({ slug: "late", url: "https://www.late.example./x", source: "web-anon", lifecycleState: "pending_publish", urlHash: "late-hash" }).run();
-			await reconcileLinkState(env, "late");
+			expect(await reconcileLink(env, { slug: "late" })).toBe("banned");
 			expect(await env.UWU.get("late")).toBeNull();
 			expect(await env.UWU.get("urlmap:late-hash")).toBeNull();
 			expect(await drizzle(env.DB).select().from(links).where(eq(links.slug, "late")).get()).toBeUndefined();
@@ -118,7 +118,7 @@ describe("link reconciliation", () => {
 					await release.promise;
 					throw new Error("interrupted publication");
 				})
-				.mockResolvedValueOnce();
+				.mockResolvedValueOnce("active");
 			const first = expect(instance.reconcileLink("queue-test")).rejects.toThrow("interrupted publication");
 			await entered.promise;
 			const second = instance.reconcileLink("queue-test");

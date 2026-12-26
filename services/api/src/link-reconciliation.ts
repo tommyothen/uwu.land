@@ -8,12 +8,14 @@ import type { Env } from "./worker";
 type LinkRow = typeof links.$inferSelect;
 type LinkStorage = Pick<Env, "DB" | "UWU" | "CLICKS" | "CLICK_COUNTER">;
 
-export async function reconcileLink(env: Pick<Env, "ENFORCEMENT">, row: Pick<LinkRow, "slug">): Promise<void> {
-	await env.ENFORCEMENT.getByName(`link:${row.slug}`).reconcileLink(row.slug);
+type LinkOutcome = "active" | "deleted" | "banned";
+
+export async function reconcileLink(env: Pick<Env, "ENFORCEMENT">, row: Pick<LinkRow, "slug">): Promise<LinkOutcome> {
+	return env.ENFORCEMENT.getByName(`link:${row.slug}`).reconcileLink(row.slug);
 }
 
 /** Called only inside the slug's Durable Object queue. Read fresh state after queuing. */
-export async function reconcileLinkState(env: LinkStorage, slug: string): Promise<void> {
+export async function reconcileLinkState(env: LinkStorage, slug: string): Promise<LinkOutcome> {
 	const db = drizzle(env.DB);
 	const row = await db.select({
 		slug: links.slug,
@@ -21,14 +23,17 @@ export async function reconcileLinkState(env: LinkStorage, slug: string): Promis
 		urlHash: links.urlHash,
 		lifecycleState: links.lifecycleState
 	}).from(links).where(eq(links.slug, slug)).get();
-	if (row === undefined || row.lifecycleState === "active") return;
+	if (row === undefined) return "deleted";
+	if (row.lifecycleState === "active") return "active";
+	let banned = false;
 	try {
 		if (row.lifecycleState === "pending_publish") {
 			// createLink checks bans before its insert, so a ban written and swept
 			// in between would miss this row. Every publication passes through
 			// here, so checking again closes that gap. A banned row joins the
 			// deletion below instead of being published.
-			if (await isBannedDestination(env.UWU, row.url)) {
+			banned = await isBannedDestination(env.UWU, row.url);
+			if (banned) {
 				await db.update(links).set({ lifecycleState: "pending_delete" })
 					.where(and(eq(links.slug, slug), eq(links.lifecycleState, "pending_publish"))).run();
 			} else {
@@ -37,7 +42,7 @@ export async function reconcileLinkState(env: LinkStorage, slug: string): Promis
 				const result = await db.update(links)
 					.set({ lifecycleState: "active", lastReconcileAt: new Date(), lastReconcileError: null })
 					.where(and(eq(links.slug, slug), eq(links.lifecycleState, "pending_publish"))).run();
-				if (result.meta.changes !== 0) return;
+				if (result.meta.changes !== 0) return "active";
 				// A delete may mark the row while publication awaits KV. Finish that
 				// deletion before releasing the queue or freeing the slug for reuse.
 			}
@@ -45,6 +50,7 @@ export async function reconcileLinkState(env: LinkStorage, slug: string): Promis
 		await removeLinkKv(env, row);
 		await db.delete(links)
 			.where(and(eq(links.slug, slug), eq(links.lifecycleState, "pending_delete"))).run();
+		return banned ? "banned" : "deleted";
 	} catch (error) {
 		// Pending state survives both exceptions and termination of the invocation.
 		await db.update(links).set({
