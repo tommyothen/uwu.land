@@ -24,9 +24,23 @@ if (by === "owner") {
 
 // Default view: links created in the window, grouped by destination hostname.
 function topDomains() {
-	const sql = `${recentLinks}
-		SELECT url, source, created_at AS createdAt
-		FROM recent_links`;
+	// Long paths can exceed Wrangler's capture buffer. Look for the first
+	// slash after "https://" (or "http://" plus one host character). Only
+	// shorten simple ASCII domains, leaving unusual authorities and malformed
+	// URLs intact for new URL and the diagnostic below.
+	const sql = `${recentLinks}, candidates AS (
+			SELECT url, source, created_at,
+				substr(url, 1, 8 + instr(substr(url, 9, 255), '/')) AS prefix
+			FROM recent_links
+		)
+		SELECT CASE
+			WHEN length(url) <= 256 THEN url
+			WHEN (prefix GLOB 'https://[a-z0-9]*.*/' OR prefix GLOB 'http://[a-z0-9]*.*/')
+				AND substr(prefix, 7) NOT GLOB '*[^a-z0-9./]*'
+				AND prefix NOT GLOB '*.[^a-z]*'
+			THEN prefix ELSE url
+		END AS url, source, created_at AS createdAt
+		FROM candidates`;
 	const rows = d1Rows(sql);
 	const totals = new Map();
 

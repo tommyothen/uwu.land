@@ -191,6 +191,31 @@ console.log(JSON.stringify([{ results: db.prepare(args.at(-1)).all() }]));`,
 	);
 });
 
+test("abuse-top.mjs trims long paths only for simple HTTP destinations", () => {
+	withStub(
+		`import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(":memory:");
+db.exec("CREATE TABLE links (url TEXT, source TEXT, created_at INTEGER, lifecycle_state TEXT)");
+const insert = db.prepare("INSERT INTO links VALUES (?, 'web-anon', unixepoch(), 'active')");
+const simple = ["https://shop1.example.org/", "http://shop1.example.org/"];
+const legacy = ["https://bad host/", "https:///real.example/", "https://user@other.example/",
+	"https://[::1]:8080/", "https://example.123/", "ftp://other.example/"];
+const path = "x".repeat(1900);
+for (const url of [...simple, ...legacy]) insert.run(url + path);
+const results = db.prepare(args.at(-1)).all();
+assert.deepEqual(results.map(row => row.url).sort(), [...simple, ...legacy.map(url => url + path)].sort());
+console.log(JSON.stringify([{ results }]));`,
+		(run) => {
+			const result = run("abuse-top.mjs", []);
+			assert.equal(result.status, 0, result.stderr);
+			assert.match(result.stdout, /shop1\.example\.org.*\b2\b.*\b2\b/);
+			assert.match(result.stdout, /real\.example/);
+			assert.match(result.stderr, /Skipping malformed stored URL: https:\/\/bad host\/x{1900}/);
+		}
+	);
+});
+
 // wrangler 4 returns plain strings from `kv bulk get`; reading `.value` off
 // them made every ban look unset, so --manual and --auto both listed nothing.
 test("banned.mjs list sorts bans by value from plain bulk get output", () => {
