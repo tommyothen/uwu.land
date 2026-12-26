@@ -94,11 +94,7 @@ describe("Stripe billing routes", () => {
 	});
 
 	it("creates a Stripe customer once and reuses it for Checkout Sessions", async () => {
-		const stripeFetch = vi.fn<typeof fetch>(async (input) =>
-			String(input).endsWith("/customers")
-				? Response.json({ id: "cus_checkout" })
-				: Response.json({ url: "https://checkout.stripe.com/c/pay_test" })
-		);
+		const stripeFetch = checkoutStripeFetch();
 
 		const firstResponse = await workerFetch(
 			billingRequest("/checkout", jwt, { cadence: "monthly" }),
@@ -163,11 +159,7 @@ describe("Stripe billing routes", () => {
 			.insert(users)
 			.values({ id: "user_billing", tier: "pro" })
 			.run();
-		const stripeFetch = vi.fn<typeof fetch>(async (input) =>
-			String(input).endsWith("/customers")
-				? Response.json({ id: "cus_legacy" })
-				: Response.json({ url: "https://checkout.stripe.com/c/legacy" })
-		);
+		const stripeFetch = checkoutStripeFetch();
 
 		const response = await workerFetch(
 			billingRequest("/checkout", jwt, { cadence: "monthly" }),
@@ -176,41 +168,6 @@ describe("Stripe billing routes", () => {
 
 		expect(response.status).toBe(200);
 		expect(stripeFetch).toHaveBeenCalledTimes(2);
-	});
-
-	it("rejects checkout for an entitling configured-price subscription", async () => {
-		const db = drizzle(env.DB);
-		await db
-		.insert(users)
-		.values({ id: "user_billing", tier: "pro" })
-		.onConflictDoNothing()
-		.run();
-		await db.insert(stripeWebhookEvents)
-			.values({ id: "evt_active", eventTimestamp: 100 })
-			.run();
-		await db.insert(stripeSubscriptions)
-			.values({
-				id: "sub_active",
-				customerId: "cus_active",
-				priceId: env.STRIPE_PRICE_ID_MONTHLY,
-				userId: "user_billing",
-				status: "active",
-				eventTimestamp: 100,
-				eventId: "evt_active"
-			})
-			.run();
-		const stripeFetch = vi.fn<typeof fetch>();
-
-		const response = await workerFetch(
-			billingRequest("/checkout", jwt, { cadence: "monthly" }),
-			stripeFetch
-		);
-
-		expect(response.status).toBe(409);
-		await expect(response.json()).resolves.toMatchObject({
-			code: "already_subscribed"
-		});
-		expect(stripeFetch).not.toHaveBeenCalled();
 	});
 
 	it("blocks checkout for a deleted account and writes no Stripe customer", async () => {
@@ -354,6 +311,7 @@ describe("Stripe billing routes", () => {
 		expect(body.get("discounts[0][coupon]")).toBe(
 			env.STRIPE_LAUNCH_COUPON_ID
 		);
+		expect(body.get("allow_promotion_codes")).toBeNull();
 		expect(body.get("automatic_tax[enabled]")).toBe("true");
 		// Without this Stripe rejects the session outright with
 		// customer_tax_location_invalid, because our Customers have no address.
@@ -426,30 +384,11 @@ describe("Stripe billing routes", () => {
 		}
 	});
 
-	it("blocks monthly but allows a lifetime upgrade for a monthly subscriber", async () => {
-		await seedSubscription(env.STRIPE_PRICE_ID_MONTHLY);
-
-		const blocked = vi.fn<typeof fetch>();
-		const monthlyResponse = await workerFetch(
-			billingRequest("/checkout", jwt, { cadence: "monthly" }),
-			blocked
-		);
-		expect(monthlyResponse.status).toBe(409);
-		await expect(monthlyResponse.json()).resolves.toMatchObject({
-			code: "already_subscribed"
-		});
-		expect(blocked).not.toHaveBeenCalled();
-
-		const stripeFetch = checkoutStripeFetch();
-		const lifetimeResponse = await workerFetch(
-			billingRequest("/checkout", jwt, { cadence: "lifetime" }),
-			stripeFetch
-		);
-		expect(lifetimeResponse.status).toBe(200);
-	});
-
-	it("blocks monthly but allows a lifetime upgrade for a yearly subscriber", async () => {
-		await seedSubscription(env.STRIPE_PRICE_ID_YEARLY);
+	it.each([
+		["monthly", env.STRIPE_PRICE_ID_MONTHLY],
+		["yearly", env.STRIPE_PRICE_ID_YEARLY]
+	])("blocks monthly but allows a lifetime upgrade for a %s subscriber", async (_, priceId) => {
+		await seedSubscription(priceId);
 
 		const blocked = vi.fn<typeof fetch>();
 		const monthlyResponse = await workerFetch(
@@ -494,23 +433,6 @@ describe("Stripe billing routes", () => {
 		expect(monthlyBody.get("discounts[0][coupon]")).toBe(null);
 		// With no coupon to attach, monthly can take a customer-entered code.
 		expect(monthlyBody.get("allow_promotion_codes")).toBe("true");
-	});
-
-	// Checkout permits one discount per session, so the launch coupon and a
-	// customer-entered code cannot both be on the monthly branch.
-	it("prefers the launch coupon over promotion codes on monthly", async () => {
-		const stripeFetch = checkoutStripeFetch();
-		const response = await workerFetch(
-			billingRequest("/checkout", jwt, { cadence: "monthly" }),
-			stripeFetch
-		);
-
-		expect(response.status).toBe(200);
-		const body = checkoutBody(stripeFetch);
-		expect(body.get("discounts[0][coupon]")).toBe(
-			env.STRIPE_LAUNCH_COUPON_ID
-		);
-		expect(body.get("allow_promotion_codes")).toBe(null);
 	});
 
 	// The lifetime branch attaches no discount of its own, so promos can always
