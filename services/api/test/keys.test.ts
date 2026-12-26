@@ -11,9 +11,9 @@ import {
 	stripeWebhookEvents,
 	users
 } from "@uwu/db/schema";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { beforeEach, describe, expect, it } from "vitest";
+import { assert, beforeEach, describe, expect, it } from "vitest";
 import { hashKey } from "../src/keys";
 import type { Env } from "../src/worker";
 import { createWorker } from "../src/worker";
@@ -360,6 +360,44 @@ describe("API key management", () => {
 		expect(listBody.keys[0]).not.toHaveProperty("key_hash");
 	});
 
+	it("stores seconds and lists new keys ahead of older millisecond rows", async () => {
+		const { fetch, jwt } = await sessionFetch();
+		const before = Math.floor(Date.now() / 1000);
+		const response = await fetch(
+			request("/api/v1/keys", jwt, "POST", { name: "New" }),
+			env as Env,
+			createExecutionContext()
+		);
+		expect(response.status).toBe(201);
+		const db = drizzle(env.DB);
+		const seconds = await env.DB.prepare("SELECT created_at FROM api_keys").first<number>("created_at");
+		assert(seconds !== null);
+		expect(seconds).toBeGreaterThanOrEqual(before);
+		expect(seconds).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+
+		const legacy = Date.parse("2025-01-01T00:00:00.123Z");
+		await db.insert(apiKeys).values({
+			id: "legacy",
+			userId: "user_session",
+			name: "Old",
+			keyHash: "a".repeat(64),
+			displayPrefix: "uwu_legacy",
+			createdAt: sql`${legacy}`
+		}).run();
+
+		const list = await fetch(
+			request("/api/v1/keys", jwt),
+			env as Env,
+			createExecutionContext()
+		);
+		await expect(list.json()).resolves.toMatchObject({
+			keys: [
+				{ name: "New", created_at: new Date(seconds * 1000).toISOString() },
+				{ name: "Old", created_at: new Date(legacy).toISOString() }
+			]
+		});
+	});
+
 	it("atomically enforces the free tier non-revoked key limit", async () => {
 		const { fetch, jwt } = await sessionFetch();
 
@@ -468,6 +506,25 @@ describe("API key management", () => {
 
 		expect(response.status).toBe(403);
 		expect(body.code).toBe("forbidden");
+	});
+
+	it("keeps the original revocation time on a repeated delete", async () => {
+		await seedApiKey();
+		const db = drizzle(env.DB);
+		const original = new Date("2025-01-01T00:00:00Z");
+		await db.update(apiKeys)
+			.set({ revokedAt: original })
+			.where(eq(apiKeys.id, "key_seeded"))
+			.run();
+		const { fetch, jwt } = await sessionFetch("user_key");
+		const response = await fetch(
+			request("/api/v1/keys/key_seeded", jwt, "DELETE"),
+			env as Env,
+			createExecutionContext()
+		);
+		expect(response.status).toBe(204);
+		const stored = await db.select().from(apiKeys).where(eq(apiKeys.id, "key_seeded")).get();
+		expect(stored?.revokedAt).toEqual(original);
 	});
 
 	it("revokes keys and revoked keys immediately fail auth", async () => {

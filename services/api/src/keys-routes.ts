@@ -1,6 +1,6 @@
 import { apiKeys } from "@uwu/db/schema";
 import { TIERS } from "@uwu/shared";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import type { Context } from "hono";
 import * as z from "zod";
@@ -54,7 +54,7 @@ export async function createKey(
 		`INSERT INTO api_keys (
 			id, user_id, name, key_hash, display_prefix, created_at
 		)
-		SELECT ?, ?, ?, ?, ?, ?
+		SELECT ?, ?, ?, ?, ?, unixepoch()
 		WHERE (
 			SELECT count(*)
 			FROM api_keys
@@ -67,7 +67,6 @@ export async function createKey(
 			parsed.data.name,
 			generated.hash,
 			generated.displayPrefix,
-			Date.now(),
 			auth.userId,
 			TIERS[auth.tier].apiKeys
 		)
@@ -96,17 +95,20 @@ export async function listKeys(
 		return auth;
 	}
 
+	// Older inserts used Date.now(). Keep their precision and sort both units together.
+	const createdAtMs = sql<number>`CASE WHEN ${apiKeys.createdAt} >= 1000000000000
+		THEN ${apiKeys.createdAt} ELSE ${apiKeys.createdAt} * 1000 END`;
 	const rows = await drizzle(c.env.DB)
 		.select({
 			id: apiKeys.id,
 			name: apiKeys.name,
 			displayPrefix: apiKeys.displayPrefix,
-			createdAt: apiKeys.createdAt,
+			createdAtMs,
 			lastUsedAt: apiKeys.lastUsedAt
 		})
 		.from(apiKeys)
 		.where(and(eq(apiKeys.userId, auth.userId), isNull(apiKeys.revokedAt)))
-		.orderBy(desc(apiKeys.createdAt))
+		.orderBy(desc(createdAtMs))
 		.all();
 
 	return Response.json({
@@ -114,7 +116,7 @@ export async function listKeys(
 			id: row.id,
 			name: row.name,
 			display_prefix: row.displayPrefix,
-			created_at: row.createdAt.toISOString(),
+			created_at: new Date(row.createdAtMs).toISOString(),
 			last_used_at: row.lastUsedAt?.toISOString() ?? null
 		}))
 	});
@@ -136,7 +138,7 @@ export async function deleteKey(
 
 	const [revoked] = await drizzle(c.env.DB)
 		.update(apiKeys)
-		.set({ revokedAt: new Date() })
+		.set({ revokedAt: sql`coalesce(${apiKeys.revokedAt}, unixepoch())` })
 		.where(and(eq(apiKeys.id, id), eq(apiKeys.userId, auth.userId)))
 		.returning({ id: apiKeys.id })
 		.all();
