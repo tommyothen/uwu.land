@@ -3,7 +3,7 @@ import {
 	env,
 	waitOnExecutionContext
 } from "cloudflare:test";
-import { apiKeys, links, users } from "@uwu/db/schema";
+import { links } from "@uwu/db/schema";
 import { TIERS } from "@uwu/shared";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
@@ -14,6 +14,7 @@ import type { Env } from "../src/worker";
 import { createWorker } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
 import { clearKv } from "./helpers/kv";
+import { addApiKey, seedKeyForUser } from "./helpers/link-keys";
 import { type TestFetch, workerFetch } from "./helpers/worker";
 
 /**
@@ -43,83 +44,22 @@ function createAuthedRequest(body: unknown, secret: string): Request {
 	return request;
 }
 
-async function seedApiKey(): Promise<string> {
-	const secret = "uwu_create000000000000000000000000";
-	const db = drizzle(env.DB);
-	await db.insert(users).values({ id: "user_create", tier: "free" }).run();
-	await db
-		.insert(apiKeys)
-		.values({
-			id: "key_create",
-			userId: "user_create",
-			name: "Create test",
-			keyHash: await hashKey(secret),
-			displayPrefix: secret.slice(0, 12)
-		})
-		.run();
-	return secret;
+function seedApiKey() {
+	return seedKeyForUser({
+		userId: "user_create",
+		keyId: "key_create",
+		secret: "uwu_create000000000000000000000000",
+		tier: "free"
+	});
 }
 
-async function seedApiKeysForSameAccount(): Promise<{
-	first: string;
-	second: string;
-}> {
-	const first = "uwu_quota_first00000000000000000000";
-	const second = "uwu_quota_second0000000000000000000";
-	const db = drizzle(env.DB);
-	await db.insert(users).values({ id: "user_quota", tier: "pro" }).run();
-	await db
-		.insert(apiKeys)
-		.values([
-			{
-				id: "key_quota_first",
-				userId: "user_quota",
-				name: "First quota key",
-				keyHash: await hashKey(first),
-				displayPrefix: first.slice(0, 12)
-			},
-			{
-				id: "key_quota_second",
-				userId: "user_quota",
-				name: "Second quota key",
-				keyHash: await hashKey(second),
-				displayPrefix: second.slice(0, 12)
-			}
-		])
-		.run();
-	return { first, second };
-}
-
-async function seedKeyForUser({
-	userId,
-	keyId,
-	secret,
-	emailHash = null,
-	limitedUntil = null,
-	tier = "pro"
-}: {
-	userId: string;
-	keyId: string;
-	secret: string;
-	emailHash?: string | null;
-	limitedUntil?: Date | null;
-	tier?: "free" | "pro";
-}): Promise<string> {
-	const db = drizzle(env.DB);
-	await db.insert(users).values({
-		id: userId,
-		tier,
-		emailHash,
-		limitedUntil
-	}).run();
-	await db.insert(apiKeys).values({
-		id: keyId,
-		userId,
-		name: "Scope test",
-		keyHash: await hashKey(secret),
-		displayPrefix: secret.slice(0, 12)
-	}).run();
-	return secret;
+async function createdSlug(response: Response, url: string, ownerId: string | null = null) {
+	expect(response.status).toBe(201);
+	const { slug } = await response.json<{ slug: string }>();
+	expect(slug).toEqual(expect.any(String));
+	const row = await drizzle(env.DB).select().from(links).where(eq(links.slug, slug)).get();
+	expect(row).toMatchObject({ url, ownerId });
+	return slug;
 }
 
 describe("anonymous link creation", () => {
@@ -220,6 +160,10 @@ describe("anonymous link creation", () => {
 
 	it("does not record normal creates as banned-destination abuse", async () => {
 		const ip = "203.0.113.61";
+		// A single mistaken strike would now trigger the five-attempt block.
+		for (let i = 0; i < 4; i++) {
+			await recordBannedAttempt(env.ENFORCEMENT, ip);
+		}
 
 		const response = await workerFetch(
 			createRequest({ url: "https://example.com/normal" }, ip),
@@ -395,21 +339,15 @@ describe("anonymous link creation", () => {
 		expect(response.status).toBe(201);
 	});
 
-	it("rejects uwu.land URLs", async () => {
+	it.each([
+		"https://uwu.land/abc",
+		"https://uwu.land./abc",
+		"https://./x",
+		`https://example.com/${"a".repeat(2029)}`,
+		"https://user:pass@example.com"
+	])("rejects invalid destination %#", async (url) => {
 		const response = await workerFetch(
-			createRequest({ url: "https://uwu.land/abc" }),
-			env as Env,
-			createExecutionContext()
-		);
-		const body = await response.json<{ code: string }>();
-
-		expect(response.status).toBe(400);
-		expect(body.code).toBe("invalid_body");
-	});
-
-	it("rejects uwu.land URLs spelled as a trailing-dot FQDN", async () => {
-		const response = await workerFetch(
-			createRequest({ url: "https://uwu.land./abc" }),
+			createRequest({ url }),
 			env as Env,
 			createExecutionContext()
 		);
@@ -483,18 +421,6 @@ describe("anonymous link creation", () => {
 		expect(await env.UWU.get(body.slug)).toBe(
 			"https://example.com/canonical?q=1"
 		);
-	});
-
-	it("rejects a destination whose hostname is nothing but dots", async () => {
-		const response = await workerFetch(
-			createRequest({ url: "https://./x" }, "203.0.113.82"),
-			env as Env,
-			createExecutionContext()
-		);
-		const body = await response.json<{ code: string }>();
-
-		expect(response.status).toBe(400);
-		expect(body.code).toBe("invalid_body");
 	});
 
 	it.each([
@@ -616,9 +542,9 @@ describe("anonymous link creation", () => {
 			createExecutionContext()
 		);
 
-		expect((await first.json<{ slug: string }>()).slug).toBe(
-			(await second.json<{ slug: string }>()).slug
-		);
+		const firstSlug = await createdSlug(first, "https://example.com/fqdn");
+		const secondSlug = await createdSlug(second, "https://example.com/fqdn");
+		expect(secondSlug).toBe(firstSlug);
 	});
 
 	it("returns a retryable pending response when a deleted row still holds the url hash", async () => {
@@ -697,30 +623,6 @@ describe("anonymous link creation", () => {
 		expect(bodies[0]?.slug).toBe(bodies[1]?.slug);
 	});
 
-	it("rejects URLs longer than 2048 characters", async () => {
-		const response = await workerFetch(
-			createRequest({ url: `https://example.com/${"a".repeat(2029)}` }),
-			env as Env,
-			createExecutionContext()
-		);
-		const body = await response.json<{ code: string }>();
-
-		expect(response.status).toBe(400);
-		expect(body.code).toBe("invalid_body");
-	});
-
-	it("rejects URLs containing credentials", async () => {
-		const response = await workerFetch(
-			createRequest({ url: "https://user:pass@example.com" }),
-			env as Env,
-			createExecutionContext()
-		);
-		const body = await response.json<{ code: string }>();
-
-		expect(response.status).toBe(400);
-		expect(body.code).toBe("invalid_body");
-	});
-
 	it("rate limits the create after the anon daily limit from one IP", async () => {
 		for (let i = 0; i < TIERS.anon.createPerDay; i++) {
 			const response = await workerFetch(
@@ -780,19 +682,29 @@ describe("anonymous link creation", () => {
 	});
 
 	it("shares an account daily quota across API keys", async () => {
-		const keys = await seedApiKeysForSameAccount();
+		const userId = "user_quota";
+		const firstKey = await seedKeyForUser({
+			userId,
+			keyId: "key_quota_first",
+			secret: "uwu_quota_first00000000000000000000"
+		});
+		const secondKey = await addApiKey({
+			userId,
+			keyId: "key_quota_second",
+			secret: "uwu_quota_second0000000000000000000"
+		});
 		const quotaWorker = createWorker({ createPerDayLimit: 1 });
 		const quotaFetch = quotaWorker.fetch as TestFetch;
 
 		const first = await quotaFetch(
-			createAuthedRequest({ url: "https://example.com/quota-first" }, keys.first),
+			createAuthedRequest({ url: "https://example.com/quota-first" }, firstKey),
 			env as Env,
 			createExecutionContext()
 		);
 		const second = await quotaFetch(
 			createAuthedRequest(
 				{ url: "https://example.com/quota-second" },
-				keys.second
+				secondKey
 			),
 			env as Env,
 			createExecutionContext()
@@ -1052,9 +964,9 @@ describe("anonymous link creation", () => {
 			createExecutionContext()
 		);
 
-		expect((await first.json<{ slug: string }>()).slug).not.toBe(
-			(await second.json<{ slug: string }>()).slug
-		);
+		const firstSlug = await createdSlug(first, "https://example.com/one");
+		const secondSlug = await createdSlug(second, "https://example.com/two");
+		expect(secondSlug).not.toBe(firstSlug);
 	});
 
 	it("still mints a fresh link for an authenticated create", async () => {
@@ -1070,9 +982,9 @@ describe("anonymous link creation", () => {
 			createExecutionContext()
 		);
 
-		expect((await authenticated.json<{ slug: string }>()).slug).not.toBe(
-			(await anonymous.json<{ slug: string }>()).slug
-		);
+		const firstSlug = await createdSlug(anonymous, "https://example.com/same");
+		const secondSlug = await createdSlug(authenticated, "https://example.com/same", "user_create");
+		expect(secondSlug).not.toBe(firstSlug);
 	});
 
 	it("republishes the D1-reserved anonymous link when its redirect is missing", async () => {
