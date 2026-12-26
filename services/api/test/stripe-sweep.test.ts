@@ -1,5 +1,5 @@
 import { env } from "cloudflare:test";
-import { deletedUsers } from "@uwu/db/schema";
+import { deletedUsers, stripeCustomers, users } from "@uwu/db/schema";
 import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { sweepDeletedUserSubscriptions } from "../src/stripe-sweep";
@@ -53,6 +53,8 @@ function subscription(
 	return {
 		id,
 		object: "subscription",
+		customer: `cus_${id}`,
+		items: { data: [{ price: { id: env.STRIPE_PRICE_ID_MONTHLY } }] },
 		status,
 		metadata: userId === null ? {} : { userId }
 	};
@@ -78,7 +80,7 @@ describe("deleted-user subscription sweep", () => {
 		]);
 
 		const result = await sweepDeletedUserSubscriptions(
-			{ DB: env.DB, STRIPE_SECRET_KEY: SECRET },
+			{ ...env, STRIPE_SECRET_KEY: SECRET },
 			stripe.fetchImpl
 		);
 
@@ -96,6 +98,21 @@ describe("deleted-user subscription sweep", () => {
 		);
 	});
 
+	it("skips unrelated prices and metadata contradicted by a customer mapping", async () => {
+		await markDeleted("user_gone");
+		const db = drizzle(env.DB);
+		await db.insert(users).values({ id: "user_alive" }).run();
+		await db.insert(stripeCustomers).values({
+			userId: "user_alive", customerId: "cus_sub_conflict"
+		}).run();
+		const stripe = fakeStripe([[
+			subscription("sub_conflict", "user_gone"),
+			{ ...subscription("sub_other", "user_gone"), items: { data: [{ price: { id: "price_other" } }] } }
+		]]);
+		await sweepDeletedUserSubscriptions({ ...env, STRIPE_SECRET_KEY: SECRET }, stripe.fetchImpl);
+		expect(stripe.cancelRequests).toEqual([]);
+	});
+
 	it("follows pagination and cancels an orphan on a later page", async () => {
 		await markDeleted("user_gone");
 		const stripe = fakeStripe([
@@ -107,7 +124,7 @@ describe("deleted-user subscription sweep", () => {
 		]);
 
 		const result = await sweepDeletedUserSubscriptions(
-			{ DB: env.DB, STRIPE_SECRET_KEY: SECRET },
+			{ ...env, STRIPE_SECRET_KEY: SECRET },
 			stripe.fetchImpl
 		);
 
@@ -133,7 +150,7 @@ describe("deleted-user subscription sweep", () => {
 				{ sub_orphan: alreadyGone }
 			);
 			const result = await sweepDeletedUserSubscriptions(
-				{ DB: env.DB, STRIPE_SECRET_KEY: SECRET },
+				{ ...env, STRIPE_SECRET_KEY: SECRET },
 				stripe.fetchImpl
 			);
 			expect(result).toMatchObject({
@@ -166,7 +183,7 @@ describe("deleted-user subscription sweep", () => {
 		);
 
 		const result = await sweepDeletedUserSubscriptions(
-			{ DB: env.DB, STRIPE_SECRET_KEY: SECRET },
+			{ ...env, STRIPE_SECRET_KEY: SECRET },
 			stripe.fetchImpl
 		);
 
@@ -189,7 +206,7 @@ describe("deleted-user subscription sweep", () => {
 		]);
 
 		const result = await sweepDeletedUserSubscriptions(
-			{ DB: env.DB, STRIPE_SECRET_KEY: SECRET },
+			{ ...env, STRIPE_SECRET_KEY: SECRET },
 			stripe.fetchImpl
 		);
 
@@ -211,7 +228,7 @@ describe("deleted-user subscription sweep", () => {
 		const stripe = fakeStripe([[subscription("sub_orphan", "user_gone")]]);
 
 		const result = await sweepDeletedUserSubscriptions(
-			{ DB: env.DB, STRIPE_SECRET_KEY: undefined },
+			{ ...env, STRIPE_SECRET_KEY: undefined },
 			stripe.fetchImpl
 		);
 
@@ -237,7 +254,7 @@ describe("deleted-user subscription sweep", () => {
 		});
 
 		const result = await sweepDeletedUserSubscriptions(
-			{ DB: env.DB, STRIPE_SECRET_KEY: SECRET },
+			{ ...env, STRIPE_SECRET_KEY: SECRET },
 			failingFetch
 		);
 

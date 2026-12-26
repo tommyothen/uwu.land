@@ -186,7 +186,7 @@ describe("Clerk user webhook", () => {
 			.values({
 				id: "sub_user_deleted",
 				customerId: "cus_user_deleted",
-				priceId: "price_any",
+				priceId: env.STRIPE_PRICE_ID_YEARLY,
 				userId: "user_deleted",
 				status: "active",
 				eventTimestamp: 100,
@@ -281,6 +281,15 @@ describe("Clerk user webhook", () => {
 		expect(await drizzle(env.DB).select().from(stripeCustomers).all()).toEqual(
 			[]
 		);
+	});
+
+	it("leaves other Stripe products alone on deletion", async () => {
+		await seedSubscription("user_other", "sub_other");
+		await env.DB.prepare("UPDATE stripe_subscriptions SET price_id = 'price_other'").run();
+		const stripeFetch = vi.fn<typeof fetch>();
+		const response = await sendWebhook(userDeletedPayload("user_other"), { stripeFetch });
+		expect(response.status).toBe(200);
+		expect(stripeFetch).not.toHaveBeenCalled();
 	});
 
 	it("returns 500 when Stripe subscription cancellation fails", async () => {
@@ -696,7 +705,7 @@ async function seedSubscription(
 		.values({
 			id: subscriptionId,
 			customerId: `cus_${userId}`,
-			priceId: "price_any",
+			priceId: env.STRIPE_PRICE_ID_YEARLY,
 			userId,
 			status,
 			eventTimestamp: 100,

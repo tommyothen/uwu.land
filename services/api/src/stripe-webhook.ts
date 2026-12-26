@@ -4,12 +4,13 @@ import {
 	configuredLifetimePriceIds,
 	configuredPriceIds,
 	ENTITLING_STATUS_SQL,
-	TERMINAL_STATUS_SQL
+	TERMINAL_STATUS_SQL,
+	TERMINAL_STATUSES
 } from "./billing-shared";
 import { bufferToHex } from "./crypto-utils";
 import { isDeletedUser } from "./deletion";
 import { isRecord, readJson } from "./request-utils";
-import { cancelStripeSubscription } from "./stripe-cancel";
+import { cancellableSubscriptions, cancelStripeSubscription } from "./stripe-cancel";
 import {
 	chargeSubscriptionId,
 	paymentIntentReversal,
@@ -179,11 +180,11 @@ export async function stripeWebhook(
 			customerId: parsed.customerId
 		});
 	}
-	// Customer ownership overrides conflicting checkout metadata. Without metadata,
-	// retain the subscription owner fallback for subscriptions created outside Checkout.
-	const userId = conflictingCustomer
-		? existingCustomer.user_id
-		: (validMetadataUserId ?? existing?.user_id ?? existingCustomer?.user_id);
+	// A second customer for the same account can have no mapping. In that
+	// case the tracked owner must still win over stale checkout metadata.
+	const userId = validMetadataUserId === undefined
+		? existing?.user_id ?? existingCustomer?.user_id
+		: existingCustomer?.user_id ?? existing?.user_id ?? validMetadataUserId;
 	if (userId === undefined) {
 		// Nothing links this subscription to an account. For anything other than
 		// a cancellation that means money is moving with no entitlement behind
@@ -213,7 +214,11 @@ export async function stripeWebhook(
 		// retry re-runs this branch and re-attempts the cancel. (Accepted
 		// residual: the single first-invoice charge taken at checkout
 		// completion is not refunded, and sessions are not expired here.)
-		if (rawEvent.type !== "customer.subscription.deleted") {
+		if (
+			rawEvent.type !== "customer.subscription.deleted" &&
+			configuredPriceIds(c.env).includes(parsed.priceId) &&
+			!TERMINAL_STATUSES.some((status) => status === parsed.status)
+		) {
 			const stripeSecret = c.env.STRIPE_SECRET_KEY;
 			if (stripeSecret === undefined || stripeSecret.length === 0) {
 				// We cannot act without a key, and a 500 would just make Stripe
@@ -646,16 +651,12 @@ async function handleCheckoutSessionCompleted(
 		}
 	}
 
-	// Upgrade path: a lifetime purchase supersedes any live subscription, so
+	// Upgrade path: a lifetime purchase supersedes our recurring plans, so
 	// stop every non-terminal one renewing BEFORE recording anything. Recording the
 	// event first would neuter this fail-closed 500 — Stripe's retry would hit
 	// the replay check and 200 without re-attempting the cancel. Cancellation
 	// is idempotent, so the retry safely re-runs it.
-	const liveSubscriptions = await c.env.DB.prepare(
-		`SELECT id FROM stripe_subscriptions WHERE user_id = ? AND status NOT IN (${TERMINAL_STATUS_SQL})`
-	)
-		.bind(userId)
-		.all<{ id: string }>();
+	const liveSubscriptions = await cancellableSubscriptions(c.env, userId);
 	if (purchaseStatus === "paid" && liveSubscriptions.results.length > 0) {
 		const stripeSecret = c.env.STRIPE_SECRET_KEY;
 		if (stripeSecret === undefined || stripeSecret.length === 0) {

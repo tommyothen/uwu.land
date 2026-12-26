@@ -518,6 +518,30 @@ describe("Stripe subscription webhook", () => {
 		expect((await findSubscription("sub_portal"))?.userId).toBe("user_portal");
 	});
 
+	it("keeps a second customer's tracked subscription when metadata names a deleted user", async () => {
+		for (const customerId of ["cus_first", "cus_second"]) {
+			await sendWebhook(payload("customer.subscription.created", "active", {
+				customerId, subscriptionId: `sub_${customerId}`
+			}));
+		}
+		await drizzle(env.DB).insert(deletedUsers).values({
+			userId: "user_gone", deletedAt: new Date()
+		}).run();
+		const stripeFetch = vi.fn<typeof fetch>();
+		const response = await sendInjectedWebhook(
+			payload("customer.subscription.updated", "past_due", {
+				subscriptionId: "sub_cus_second", customerId: "cus_second",
+				userId: "user_gone", eventTimestamp: 200
+			}),
+			{ stripeFetch }
+		);
+		expect(response.status).toBe(200);
+		expect(stripeFetch).not.toHaveBeenCalled();
+		expect(await findSubscription("sub_cus_second")).toMatchObject({
+			userId: "user_test", status: "past_due"
+		});
+	});
+
 	it("prefers the tracked subscription owner over the customer mapping", async () => {
 		// Without metadata, retain the existing subscription owner fallback.
 		await drizzle(env.DB).insert(users).values({ id: "user_first" }).run();
@@ -706,6 +730,17 @@ describe("Stripe subscription webhook", () => {
 		expect(
 			await drizzle(env.DB).select().from(stripeSubscriptions).all()
 		).toEqual([]);
+	});
+
+	it("ignores another product after account deletion", async () => {
+		await drizzle(env.DB).insert(deletedUsers).values({ userId: "user_test", deletedAt: new Date() }).run();
+		const stripeFetch = vi.fn<typeof fetch>();
+		const response = await sendInjectedWebhook(
+			payload("customer.subscription.created", "active", { priceId: "price_other" }),
+			{ stripeFetch }
+		);
+		expect(response.status).toBe(200);
+		expect(stripeFetch).not.toHaveBeenCalled();
 	});
 
 	it("returns 500 without recording the event when the backstop cancel fails", async () => {
@@ -1071,6 +1106,13 @@ describe("Stripe lifetime checkout webhook", () => {
 				subscriptionId: "sub_upgrade"
 			})
 		);
+		await sendWebhook(
+			payload("customer.subscription.created", "active", {
+				userId: "user_upgrade",
+				subscriptionId: "sub_other",
+				priceId: "price_other"
+			})
+		);
 		const stripeFetch = stripeFetchWithNoRefunds(() =>
 			Response.json({ status: "canceled" })
 		);
@@ -1089,6 +1131,7 @@ describe("Stripe lifetime checkout webhook", () => {
 		);
 
 		expect(response.status).toBe(200);
+		expect(stripeFetch.mock.calls.filter(([url]) => String(url).includes("/subscriptions/"))).toHaveLength(1);
 		const [url, init] = subscriptionCall(stripeFetch);
 		expect(url).toBe("https://api.stripe.com/v1/subscriptions/sub_upgrade");
 		// Not a DELETE: the buyer keeps the days they already paid for, and the

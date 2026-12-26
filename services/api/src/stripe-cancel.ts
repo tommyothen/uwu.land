@@ -1,4 +1,6 @@
+import { configuredPriceIds, TERMINAL_STATUS_SQL } from "./billing-shared";
 import { isRecord } from "./request-utils";
+import type { Env } from "./worker";
 
 /**
  * How to end a subscription:
@@ -13,7 +15,7 @@ import { isRecord } from "./request-utils";
 export type CancelMode = "immediate" | "at_period_end";
 
 // Cancels a single Stripe subscription. Shared by account deletion (which
-// cancels every non-terminal subscription), the stripe webhook's deleted-user
+// cancels our non-terminal subscriptions), the stripe webhook's deleted-user
 // backstop, and the lifetime upgrade path. "ok" covers the idempotent cases
 // too: an HTTP 404 or a resource_missing error means the subscription is
 // already gone, and an at_period_end update against an already-canceled
@@ -97,4 +99,17 @@ export async function cancelStripeSubscription(
 		code
 	});
 	return "failed";
+}
+
+// A shared Stripe customer can also subscribe to products we do not sell.
+// A conflicting customer mapping takes precedence over a stale subscription row.
+export function cancellableSubscriptions(env: Env, userId: string) {
+	return env.DB.prepare(
+		`SELECT s.id FROM stripe_subscriptions s
+		 LEFT JOIN stripe_customers c ON c.customer_id = s.customer_id
+		 WHERE s.user_id = ? AND (c.user_id IS NULL OR c.user_id = s.user_id)
+		   AND s.status NOT IN (${TERMINAL_STATUS_SQL}) AND s.price_id IN (?, ?)`
+	)
+		.bind(userId, ...configuredPriceIds(env))
+		.all<{ id: string }>();
 }
