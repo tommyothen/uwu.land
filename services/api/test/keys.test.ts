@@ -381,7 +381,7 @@ describe("API key management", () => {
 	});
 
 	it("frees quota when a key is revoked", async () => {
-		const { fetch, jwt } = await sessionFetch();
+		const { fetch, jwt } = await sessionFetch("user_quota_release");
 		const created = await fetch(
 			request("/api/v1/keys", jwt, "POST", { name: "First" }),
 			env as Env,
@@ -412,7 +412,7 @@ describe("API key management", () => {
 		const stored = await drizzle(env.DB)
 			.select()
 			.from(apiKeys)
-			.where(eq(apiKeys.userId, "user_session"))
+			.where(eq(apiKeys.userId, "user_quota_release"))
 			.all();
 		expect(stored).toHaveLength(3);
 		expect(stored.filter(({ revokedAt }) => revokedAt === null)).toHaveLength(2);
@@ -488,6 +488,7 @@ describe("API key management", () => {
 			env as Env,
 			createExecutionContext()
 		);
+		expect(create.status).toBe(201);
 		const created = await create.json<{ id: string; secret: string }>();
 
 		const deleteCtx = createExecutionContext();
