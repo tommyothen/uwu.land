@@ -1,7 +1,3 @@
-export interface RateLimiter {
-	limit(key: string): Promise<RateLimitResult>;
-}
-
 export type RateLimitResult =
 	| { allowed: true }
 	| { allowed: false; retryAfterSeconds: number };
@@ -11,7 +7,7 @@ export interface FixedWindowUsage {
 	resetAt: number;
 }
 
-export class DurableObjectFixedWindow implements RateLimiter {
+export class DurableObjectFixedWindow {
 	constructor(
 		private readonly enforcement: DurableObjectNamespace<
 			import("./enforcement").Enforcement

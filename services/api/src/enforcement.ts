@@ -115,11 +115,9 @@ export class Enforcement extends DurableObject<Cloudflare.Env> {
 				"SELECT count, reset_at, blocked_until FROM abuse WHERE id = 1"
 			)
 			.toArray()[0];
-		const count = row === undefined || row.reset_at <= now ? 1 : row.count + 1;
-		const resetAt =
-			row === undefined || row.reset_at <= now
-				? now + policy.windowSeconds * 1000
-				: row.reset_at;
+		const expired = row === undefined || row.reset_at <= now;
+		const count = expired ? 1 : row.count + 1;
+		const resetAt = expired ? now + policy.windowSeconds * 1000 : row.reset_at;
 		const blockedUntil =
 			count >= policy.threshold
 				? now + policy.blockSeconds * 1000
@@ -147,9 +145,7 @@ export class Enforcement extends DurableObject<Cloudflare.Env> {
 				"SELECT blocked_until FROM abuse WHERE id = 1"
 			)
 			.toArray()[0];
-		return row?.blocked_until !== null && row?.blocked_until !== undefined
-			? row.blocked_until > now
-			: false;
+		return (row?.blocked_until ?? now) > now;
 	}
 
 	async clearStoredState(usedBefore?: number): Promise<void> {
@@ -201,9 +197,7 @@ export class Enforcement extends DurableObject<Cloudflare.Env> {
 	private async scheduleCleanup(now: number): Promise<void> {
 		const expiry = this.hasSchema() ? this.latestActiveExpiry(now) : null;
 		if (expiry === null) {
-			await this.ctx.storage.deleteAll();
-			this.schemaReady = false;
-			this.#scheduledAlarm = null;
+			await this.clearStoredState();
 			return;
 		}
 		if (expiry === this.#scheduledAlarm) {

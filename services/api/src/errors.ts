@@ -10,9 +10,7 @@ export function errorResponse(
 		status,
 		code,
 		message,
-		...(retryAfterSeconds === undefined
-			? {}
-			: { retry_after: retryAfterSeconds })
+		retry_after: retryAfterSeconds
 	};
 	return Response.json(body, {
 		status,
