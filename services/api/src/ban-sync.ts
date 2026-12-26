@@ -3,6 +3,7 @@ import {
 	BAN_FEEDS,
 	type BanFeed,
 	type FeedSource,
+	fetchFeed,
 	isPublicSuffix,
 	parseFeed
 } from "./ban-feeds";
@@ -59,11 +60,7 @@ async function syncFeed(
 ): Promise<FeedResult> {
 	let source: string;
 	try {
-		const response = await fetchImpl(feed.url);
-		if (!response.ok) {
-			throw new Error(`HTTP ${response.status}`);
-		}
-		source = await response.text();
+		source = await fetchFeed(feed.url, fetchImpl);
 	} catch (error) {
 		console.error("Blocklist feed could not be fetched.", {
 			feed: feed.source,

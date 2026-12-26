@@ -150,21 +150,30 @@ describe("banned-domain sync", () => {
 		expect(await env.UWU.get("banned:new0.example")).toBe("auto");
 	});
 
-	it("parses the domain out of annotated upstream lines", async () => {
-		// As of 2026-07-25 mayzelf/grabify-domains publishes
-		// `domain - (Domain expires: YYYY-MM-DD)`. The parser takes the first
-		// whitespace-separated token, so the annotation must not sink the entry.
-		const result = await syncBannedDomains(
-			{ UWU: env.UWU, DB: env.DB },
-			sourceOf([
-				"location.cyou - (Domain expires: 2025-04-12)",
-				"stopify.co - (Domain expires: 2024-08-11)"
-			])
-		);
+	it("counts distinct hosts and ignores domains in annotations", async () => {
+		const result = await syncBannedDomains(env, feedsOf({
+			auto: "location.cyou - (Domain expires: 2025-04-12)\n".repeat(5_000)
+				+ "evil.example - see also innocent.example"
+		}));
 
-		expect(result).toEqual({ feeds: { auto: { added: 2, scanned: 2, refused: false }, urlhaus: NOTHING }, swept: 0 });
+		expect(result.feeds.auto).toEqual({ added: 2, scanned: 2, refused: false });
 		expect(await env.UWU.get("banned:location.cyou")).toBe("auto");
-		expect(await env.UWU.get("banned:stopify.co")).toBe("auto");
+		expect(await env.UWU.get("banned:evil.example")).toBe("auto");
+		expect(await env.UWU.get("banned:innocent.example")).toBeNull();
+	});
+
+	it("discards an oversized feed without losing the next feed", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const result = await syncBannedDomains(env, feedsOf({
+			auto: `partial.example\n#${"x".repeat(1024 * 1024)}`,
+			urlhaus: "next.example"
+		}));
+		expect(result.feeds.auto).toEqual(NOTHING);
+		expect(await env.UWU.get("banned:partial.example")).toBeNull();
+		expect(await env.UWU.get("banned:next.example")).toBe("urlhaus");
+		expect(error).toHaveBeenCalledWith("Blocklist feed could not be fetched.",
+			expect.objectContaining({ error: expect.stringContaining("1 MiB") }));
+		error.mockRestore();
 	});
 
 	it("alarms when a feed full of content parses to nothing", async () => {
@@ -206,25 +215,6 @@ describe("banned-domain sync", () => {
 		expect(result).toEqual({ feeds: { auto: { added: 0, scanned: 0, refused: false }, urlhaus: NOTHING }, swept: 0 });
 		expect(consoleError).not.toHaveBeenCalled();
 		consoleError.mockRestore();
-	});
-
-	it("takes only the first token, so an annotation cannot smuggle a ban", async () => {
-		// The security-relevant half of the annotation parsing: everything after
-		// the first whitespace-separated token is upstream prose, and a domain
-		// mentioned in it must not become a ban of its own. Guards against a
-		// future refactor that scans every token on the line, which would keep
-		// the test above green while turning upstream's annotation into a way to
-		// add unreviewed bans. The trailing domain is deliberately bare — inside
-		// brackets the closing paren fails DOMAIN_RE on its own and the test
-		// would pass no matter how the parser were written.
-		const result = await syncBannedDomains(
-			{ UWU: env.UWU, DB: env.DB },
-			sourceOf(["evil.example - see also innocent.example"])
-		);
-
-		expect(result).toEqual({ feeds: { auto: { added: 1, scanned: 1, refused: false }, urlhaus: NOTHING }, swept: 0 });
-		expect(await env.UWU.get("banned:evil.example")).toBe("auto");
-		expect(await env.UWU.get("banned:innocent.example")).toBeNull();
 	});
 
 	it("accepts punycode TLDs and refuses bare public suffixes", async () => {

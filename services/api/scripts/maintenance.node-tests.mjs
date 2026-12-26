@@ -301,3 +301,13 @@ console.log('[{"results":[],"meta":{"changes":3}}]');`,
 		}
 	);
 });
+
+test("seed-feed.mjs rejects unparseable content before listing bans", () => {
+	withStub("process.exit(9)", (run, directory) => {
+		const feed = join(directory, "feed.txt");
+		writeFileSync(feed, "# header\n2025-04-12 | location.cyou | expired");
+		const result = run("seed-feed.mjs", ["auto", "--file", feed, "--yes"]);
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /no parseable domains/);
+	});
+});

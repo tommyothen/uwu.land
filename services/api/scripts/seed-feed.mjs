@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { applyGuards, BAN_FEEDS, parseFeed } from "../src/ban-feeds.ts";
+import { applyGuards, BAN_FEEDS, fetchFeed, parseFeed } from "../src/ban-feeds.ts";
 import { linkPagesOnDomains, markForDeletion } from "./domain-sweep.mjs";
 import { bannedKeyNames, runWrangler } from "./wrangler.mjs";
 
@@ -28,6 +28,10 @@ const { file, yes: confirmed } = options.values;
 
 const text = file === undefined ? await fetchFeed(feed.url) : readFileSync(file, "utf8");
 const { candidateLines, domains } = parseFeed(text);
+if (candidateLines.length > 0 && domains.length === 0) {
+	console.error("Blocklist source published no parseable domains.");
+	process.exit(1);
+}
 const { accepted, rejected } = applyGuards(domains);
 if (rejected.length > 0) {
 	console.error(`Ignored ${rejected.length} allowlisted domain(s) or public suffix(es): ${rejected.join(", ")}`);
@@ -78,13 +82,4 @@ function parseOptions() {
 	} catch {
 		return null;
 	}
-}
-
-async function fetchFeed(url) {
-	const response = await fetch(url);
-	if (!response.ok) {
-		console.error(`Fetching ${url} failed: HTTP ${response.status}`);
-		process.exit(1);
-	}
-	return response.text();
 }
