@@ -3,6 +3,7 @@ import { apiKeys, users } from "@uwu/db/schema";
 import type { TierKey } from "@uwu/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import * as z from "zod";
 import { insertUserUnlessDeleted } from "./deletion";
 import { hashKey } from "./keys";
 import type { Env } from "./worker";
@@ -39,7 +40,7 @@ export type AuthPrincipal =
 export interface AuthOptions {
 	clerkIssuer?: string;
 	jwks?: TestJwks;
-	fetchJwks?: (url: string) => Promise<TestJwks>;
+	fetchJwks?: (url: string) => Promise<unknown>;
 	now?: () => Date;
 }
 
@@ -240,14 +241,25 @@ function tryFindJwk(token: string, jwks: TestJwks): JsonWebKey | null {
 	return jwks.keys.find((candidate) => candidate.kid === kid) ?? null;
 }
 
-// Cached per isolate. A kid miss refetches so key rotation works, but at most
-// once per JWKS_REFETCH_INTERVAL_MS: otherwise a stream of tokens with made-up
-// kids would make every request call Clerk, and a Clerk rate limit would then
-// break real sign-ins straight after a rotation. A valid new kid seen inside
-// the interval is rejected until it passes, which Clerk's practice of
-// publishing keys before signing with them makes rare.
+// Cached per isolate and refreshed hourly, so a key Clerk withdraws stops
+// working. A kid miss refreshes sooner so key rotation works. Once warm, either
+// kind of refresh is tried at most once per JWKS_REFETCH_INTERVAL_MS: otherwise
+// a stream of tokens with made-up kids would make every request call Clerk, and
+// a Clerk rate limit would then break real sign-ins straight after a rotation.
+// A valid new kid seen inside the interval is rejected until it passes, which
+// Clerk's practice of publishing keys before signing with them makes rare.
 const JWKS_REFETCH_INTERVAL_MS = 60 * 1000;
-const jwksCache = new Map<string, { jwks: TestJwks; fetchedAt: number }>();
+const JWKS_REFRESH_MS = 60 * 60 * 1000;
+const jwksCache = new Map<string, { jwks: TestJwks; fetchedAt: number; triedAt: number }>();
+
+const issuerKeys = z.object({
+	keys: z.array(z.looseObject({
+		kid: z.string().min(1),
+		kty: z.literal("RSA"),
+		n: z.string().min(1),
+		e: z.string().min(1)
+	})).min(1)
+});
 
 async function findRemoteJwk(
 	token: string,
@@ -257,35 +269,38 @@ async function findRemoteJwk(
 	const url = `${issuer}/.well-known/jwks.json`;
 	const now = (options.now?.() ?? new Date()).getTime();
 	const cached = jwksCache.get(url);
+	const known = cached === undefined ? null : tryFindJwk(token, cached.jwks);
 	if (cached !== undefined) {
-		const key = tryFindJwk(token, cached.jwks);
-		if (key !== null) {
-			return key;
+		if (known !== null && now - cached.fetchedAt < JWKS_REFRESH_MS) {
+			return known;
 		}
-		if (now - cached.fetchedAt < JWKS_REFETCH_INTERVAL_MS) {
+		if (now - cached.triedAt < JWKS_REFETCH_INTERVAL_MS) {
+			if (known !== null) return known;
 			throw new AuthError();
 		}
-		// Stamp before awaiting so concurrent misses share this one refetch.
-		cached.fetchedAt = now;
+		// Stamp before awaiting so requests arriving meanwhile use the cache.
+		cached.triedAt = now;
 	}
 
 	const fetchJwks = options.fetchJwks ?? defaultFetchJwks;
-	let fresh: TestJwks;
+	let jwks: TestJwks;
 	try {
-		fresh = await fetchJwks(url);
+		jwks = issuerKeys.parse(await fetchJwks(url));
 	} catch {
+		// A failed refresh must not sign out a session whose key is known.
+		if (known !== null) return known;
 		throw new AuthError();
 	}
-	jwksCache.set(url, { jwks: fresh, fetchedAt: now });
-	return findJwk(token, fresh);
+	jwksCache.set(url, { jwks, fetchedAt: now, triedAt: now });
+	return findJwk(token, jwks);
 }
 
-async function defaultFetchJwks(url: string): Promise<TestJwks> {
-	const response = await fetch(url);
+async function defaultFetchJwks(url: string): Promise<unknown> {
+	const response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
 	if (!response.ok) {
 		throw new AuthError();
 	}
-	return (await response.json()) as TestJwks;
+	return response.json();
 }
 
 function decodeJwtHeader(token: string): Record<string, unknown> {

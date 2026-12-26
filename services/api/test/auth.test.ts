@@ -6,7 +6,7 @@ import {
 import { apiKeys, deletedUsers, users } from "@uwu/db/schema";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveAuth } from "../src/auth";
 import { insertUserUnlessDeleted } from "../src/deletion";
 import { generateApiKey, hashKey } from "../src/keys";
@@ -266,22 +266,37 @@ describe("authentication", () => {
 		expect(fetched).toEqual([`${iss}/.well-known/jwks.json`]);
 	});
 
-	it("caches the fetched JWKS across requests", async () => {
+	it("refreshes keys hourly, keeping known ones until a good refresh drops them", async () => {
 		const iss = "https://cache.clerk.test";
-		const { jwt, jwks } = await createJwt("user_cached", iss);
-		let fetchCount = 0;
-		const options = {
-			clerkIssuer: iss,
-			fetchJwks: async () => {
-				fetchCount++;
-				return jwks;
-			}
-		};
+		const { jwt, jwks } = await createJwt("user_cached", iss, "kid-old");
+		const rotated = await createJwt("user_new", iss, "kid-new");
+		const fetchJwks = vi.fn()
+			.mockRejectedValueOnce(new Error("offline"))
+			.mockResolvedValueOnce(jwks)
+			.mockRejectedValueOnce(new Error("offline"))
+			.mockResolvedValueOnce({ keys: [null] })
+			.mockResolvedValueOnce(rotated.jwks);
+		let now = Date.now();
+		const resolve = () => resolveAuth(bearer(jwt), env, createExecutionContext(), {
+			clerkIssuer: iss, fetchJwks, now: () => new Date(now)
+		});
 
-		await resolveAuth(bearer(jwt), env, createExecutionContext(), options);
-		await resolveAuth(bearer(jwt), env, createExecutionContext(), options);
+		// With nothing cached, a failure does not delay the next attempt.
+		await expect(resolve()).rejects.toThrow("Unauthorized");
+		await resolve();
+		await resolve();
+		expect(fetchJwks).toHaveBeenCalledTimes(2);
 
-		expect(fetchCount).toBe(1);
+		// An offline issuer, then a malformed response, each tried once a minute.
+		now += 60 * 60_000;
+		for (const calls of [3, 4]) {
+			await resolve();
+			await expect(resolve()).resolves.toMatchObject({ userId: "user_cached" });
+			expect(fetchJwks).toHaveBeenCalledTimes(calls);
+			now += 60_000;
+		}
+
+		await expect(resolve()).rejects.toThrow("Unauthorized");
 	});
 
 	it("refetches the JWKS for an unknown kid at most once a minute", async () => {
