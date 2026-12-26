@@ -2,7 +2,7 @@ import { verifyWebhook, type WebhookEvent } from "@clerk/backend/webhooks";
 import type { Context } from "hono";
 import { emailIdentityHash } from "./identity";
 import { hashKey } from "./keys";
-import { isRecord } from "./request-utils";
+import { declaredBodyTooLarge, isRecord } from "./request-utils";
 import { cancellableSubscriptions, cancelStripeSubscription } from "./stripe-cancel";
 import type { Env } from "./worker";
 
@@ -14,9 +14,6 @@ const RELEVANT_EVENT_TYPES = new Set([
 
 export const ACCOUNT_TOMBSTONE_WINDOW_SECONDS = 30 * 86_400;
 const SEVEN_DAYS_SECONDS = 7 * 86_400;
-// Clerk buffers the body before verifying the signature. A megabyte leaves
-// plenty of headroom for typical events of a few kilobytes.
-const MAX_WEBHOOK_BODY_BYTES = 1_048_576;
 
 interface UserUpsertEvent {
 	type: "user.created" | "user.updated";
@@ -27,6 +24,7 @@ interface UserUpsertEvent {
 }
 
 interface UserDeletedEvent {
+	type: "user.deleted";
 	eventId: string;
 	eventTimestamp: number;
 	userId: string;
@@ -58,34 +56,27 @@ export async function clerkWebhook(
 
 	const { timestamp } = verified;
 	const eventId = c.req.header("svix-id") ?? null;
-	if (eventId !== null) {
-		const replay = await c.env.DB.prepare(
-			"SELECT cleanup_pending FROM clerk_webhook_events WHERE id = ?"
-		)
-			.bind(eventId)
-			.first<{ cleanup_pending: number }>();
-		if (replay !== null) {
-			if (replay.cleanup_pending) {
-				const event = parseUserDeletedEvent(verified, eventId, timestamp);
-				if (event === null) {
-					return c.text("Invalid user webhook payload.", 400);
-				}
-				await finishDeletion(c.env, event);
-			}
-			return new Response(null, { status: 200 });
-		}
-	}
-	if (verified.type === "user.created" || verified.type === "user.updated") {
-		const event = parseUserUpsertEvent(verified, eventId, timestamp);
-		if (event === null) {
-			return c.text("Invalid user webhook payload.", 400);
-		}
-		await applyUserUpsertEvent(c.env.DB, event);
+	const replay = eventId === null ? null : await c.env.DB.prepare(
+		"SELECT cleanup_pending FROM clerk_webhook_events WHERE id = ?"
+	).bind(eventId).first<{ cleanup_pending: number }>();
+	if (replay !== null && !replay.cleanup_pending) {
 		return new Response(null, { status: 200 });
 	}
-	const event = parseUserDeletedEvent(verified, eventId, timestamp);
+
+	const event = parseUserEvent(verified, eventId, timestamp);
 	if (event === null) {
 		return c.text("Invalid user webhook payload.", 400);
+	}
+	if (replay !== null) {
+		if (event.type !== "user.deleted") {
+			return c.text("Invalid user webhook payload.", 400);
+		}
+		await finishDeletion(c.env, event);
+		return new Response(null, { status: 200 });
+	}
+	if (event.type !== "user.deleted") {
+		await applyUserUpsertEvent(c.env.DB, event);
+		return new Response(null, { status: 200 });
 	}
 	if (
 		!(await cancelUserSubscriptions(
@@ -104,19 +95,6 @@ export async function clerkWebhook(
 	return new Response(null, { status: 200 });
 }
 
-// Fails OPEN on a missing or unparseable header: an intermediary that strips
-// or mangles Content-Length must never cost us a real event, and Cloudflare
-// already caps request size, so this is a cheap pre-filter rather than a
-// load-bearing control. Deliberately duplicated in stripe-webhook.ts — the two
-// webhooks share no module and neither should depend on the other for this.
-function declaredBodyTooLarge(header: string | undefined): boolean {
-	if (header === undefined) {
-		return false;
-	}
-	const declared = Number(header);
-	return Number.isFinite(declared) && declared > MAX_WEBHOOK_BODY_BYTES;
-}
-
 export async function purgeExpiredAccountTombstones(
 	db: D1Database,
 	now = Date.now()
@@ -129,69 +107,41 @@ export async function purgeExpiredAccountTombstones(
 		.run();
 }
 
-function parseUserUpsertEvent(
-	event: { type: string; data: unknown },
+function parseUserEvent(
+	{ type, data }: { type: string; data: unknown },
 	eventId: string | null,
 	eventTimestamp: unknown
-): UserUpsertEvent | null {
+): UserUpsertEvent | UserDeletedEvent | null {
 	if (
-		!isRecord(event.data) ||
 		eventId === null ||
 		typeof eventTimestamp !== "number" ||
 		!Number.isSafeInteger(eventTimestamp) ||
-		typeof event.data.id !== "string" ||
-		event.data.id.length === 0 ||
-		!Array.isArray(event.data.email_addresses) ||
-		(event.type !== "user.created" && event.type !== "user.updated")
+		!isRecord(data) ||
+		typeof data.id !== "string" ||
+		data.id.length === 0
 	) {
 		return null;
 	}
 
-	const emails = event.data.email_addresses.filter(
-		(value): value is Record<string, unknown> =>
+	const event = { eventId, eventTimestamp, userId: data.id };
+	if (type === "user.deleted") {
+		return data.deleted === true ? { ...event, type } : null;
+	}
+	if (
+		(type !== "user.created" && type !== "user.updated") ||
+		!Array.isArray(data.email_addresses)
+	) {
+		return null;
+	}
+
+	const emails = data.email_addresses.filter(
+		(value): value is { id: string; email_address: string } =>
 			isRecord(value) &&
 			typeof value.id === "string" &&
 			typeof value.email_address === "string"
 	);
-	const primaryId = event.data.primary_email_address_id;
-	const primary =
-		emails.find((email) => email.id === primaryId) ?? emails[0];
-
-	return {
-		type: event.type,
-		eventId,
-		eventTimestamp,
-		userId: event.data.id,
-		email:
-			primary !== undefined && typeof primary.email_address === "string"
-				? primary.email_address
-				: null
-	};
-}
-
-function parseUserDeletedEvent(
-	event: { type: string; data: unknown },
-	eventId: string | null,
-	eventTimestamp: unknown
-): UserDeletedEvent | null {
-	if (
-		event.type !== "user.deleted" ||
-		!isRecord(event.data) ||
-		eventId === null ||
-		typeof eventTimestamp !== "number" ||
-		!Number.isSafeInteger(eventTimestamp) ||
-		typeof event.data.id !== "string" ||
-		event.data.id.length === 0 ||
-		event.data.deleted !== true
-	) {
-		return null;
-	}
-
-	return {
-		eventId,
-		eventTimestamp,
-		userId: event.data.id
-	};
+	const primary = emails.find((email) => email.id === data.primary_email_address_id) ?? emails[0];
+	return { ...event, type, email: primary?.email_address ?? null };
 }
 
 async function applyUserUpsertEvent(

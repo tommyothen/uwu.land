@@ -46,3 +46,10 @@ export async function readJson(input: Request | string): Promise<unknown> {
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
+
+// Signature verification buffers the body. Ignore absent or malformed lengths
+// so intermediaries cannot accidentally prevent delivery of a valid webhook.
+export function declaredBodyTooLarge(header: string | undefined): boolean {
+	const declared = Number(header);
+	return Number.isFinite(declared) && declared > 1_048_576;
+}

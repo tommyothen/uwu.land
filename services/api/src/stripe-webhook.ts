@@ -9,7 +9,7 @@ import {
 } from "./billing-shared";
 import { bufferToHex } from "./crypto-utils";
 import { isDeletedUser } from "./deletion";
-import { isRecord, readJson } from "./request-utils";
+import { declaredBodyTooLarge, isRecord, readJson } from "./request-utils";
 import { cancellableSubscriptions, cancelStripeSubscription } from "./stripe-cancel";
 import {
 	chargeSubscriptionId,
@@ -32,11 +32,6 @@ const RELEVANT_EVENT_TYPES = new Set([
 ]);
 const SIGNATURE_TOLERANCE_SECONDS = 300;
 const HEX_SIGNATURE = /^[0-9a-f]{64}$/i;
-// Real Stripe events run to a few kilobytes, so a megabyte is orders of
-// magnitude of headroom. The body has to be buffered before the signature can
-// be checked, which is unavoidable — this only stops us buffering something
-// absurd on the word of an unauthenticated caller.
-const MAX_WEBHOOK_BODY_BYTES = 1_048_576;
 
 type SubscriptionStatus =
 	| "active"
@@ -256,19 +251,6 @@ export async function stripeWebhook(
 		existingCustomer?.user_id ?? userId
 	);
 	return new Response(null, { status: 200 });
-}
-
-// Fails OPEN on a missing or unparseable header: an intermediary that strips
-// or mangles Content-Length must never cost us a real event, and Cloudflare
-// already caps request size, so this is a cheap pre-filter rather than a
-// load-bearing control. Deliberately duplicated in clerk-webhook.ts — the two
-// webhooks share no module and neither should depend on the other for this.
-function declaredBodyTooLarge(header: string | undefined): boolean {
-	if (header === undefined) {
-		return false;
-	}
-	const declared = Number(header);
-	return Number.isFinite(declared) && declared > MAX_WEBHOOK_BODY_BYTES;
 }
 
 async function verifyStripeSignature(
