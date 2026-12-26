@@ -6,7 +6,7 @@ import { canonicalHostname } from "./normalize";
 import type { Env } from "./worker";
 
 type LinkRow = typeof links.$inferSelect;
-type LinkStorage = Pick<Env, "DB" | "UWU" | "CLICKS" | "CLICK_COUNTER">;
+type LinkStorage = Pick<Env, "DB" | "UWU" | "CLICK_COUNTER">;
 
 type LinkOutcome = "active" | "deleted" | "banned";
 
@@ -68,10 +68,8 @@ async function isBannedDestination(kv: KVNamespace, url: string): Promise<boolea
 	return isBannedPath(destination.pathname) || (await isBannedHostname(kv, canonicalHostname(destination.hostname)));
 }
 
-async function removeLinkKv(env: Pick<Env, "UWU" | "CLICKS" | "CLICK_COUNTER">, row: Pick<LinkRow, "slug" | "urlHash">): Promise<void> {
+async function removeLinkKv(env: Pick<Env, "UWU" | "CLICK_COUNTER">, row: Pick<LinkRow, "slug" | "urlHash">): Promise<void> {
 	await env.UWU.delete(row.slug);
-	// Clear both the legacy and current counters so a reused slug starts at zero.
-	await env.CLICKS.delete(row.slug);
 	await env.CLICK_COUNTER.getByName(row.slug).reset();
 	if (row.urlHash !== null) {
 		const key = `urlmap:${row.urlHash}`;

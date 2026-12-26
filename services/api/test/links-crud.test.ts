@@ -50,7 +50,7 @@ async function seedLink({
 	url = `https://example.com/${slug}`,
 	externalRef = null,
 	createdAt,
-	clicks = "0",
+	clicks = 0,
 	source = "api"
 }: {
 	slug: string;
@@ -58,7 +58,7 @@ async function seedLink({
 	url?: string;
 	externalRef?: string | null;
 	createdAt: Date;
-	clicks?: string;
+	clicks?: number;
 	source?: "web-anon" | "api" | "dashboard";
 }) {
 	await drizzle(env.DB)
@@ -70,18 +70,16 @@ async function seedLink({
 			externalRef,
 			source,
 			createdAt,
-			clicks: Number.parseInt(clicks, 10)
+			clicks
 		})
 		.run();
 	await env.UWU.put(slug, url);
-	await env.CLICKS.put(slug, clicks);
 }
 
 describe("owned links CRUD", () => {
 	beforeEach(async () => {
 		await resetD1(env.DB);
 		await clearKv(env.UWU);
-		await clearKv(env.CLICKS);
 	});
 
 	it("creates an owned custom slug with external_ref and writes through to KV", async () => {
@@ -115,9 +113,6 @@ describe("owned links CRUD", () => {
 			url: "https://example.com/owned"
 		});
 		expect(await env.UWU.get("mine")).toBe("https://example.com/owned");
-		// The click counter key is created by the first click, not by
-		// publication, and a never-clicked link still reports zero.
-		expect(await env.CLICKS.get("mine")).toBeNull();
 		const stats = await workerFetch(
 			new Request("https://uwu.land/api/v1/links/mine/stats"),
 			env as Env,
@@ -160,25 +155,25 @@ describe("owned links CRUD", () => {
 			slug: "match-old",
 			externalRef: "discord:42",
 			createdAt: new Date("2026-07-10T09:00:00.000Z"),
-			clicks: "3"
+			clicks: 3
 		});
 		await seedLink({
 			slug: "skip-ref",
 			externalRef: "discord:99",
 			createdAt: new Date("2026-07-10T10:00:00.000Z"),
-			clicks: "4"
+			clicks: 4
 		});
 		await seedLink({
 			slug: "match-new",
 			externalRef: "discord:42",
 			createdAt: new Date("2026-07-10T11:00:00.000Z"),
-			clicks: "7"
+			clicks: 7
 		});
 		for (let i = 0; i < 26; i++) {
 			await seedLink({
 				slug: `page-${i.toString().padStart(2, "0")}`,
 				createdAt: new Date(Date.UTC(2026, 6, 10, 12, i)),
-				clicks: String(i)
+				clicks: i
 			});
 		}
 
@@ -259,34 +254,19 @@ describe("owned links CRUD", () => {
 		expect(page.cursor).toBeUndefined();
 	});
 
-	it("lists a full page without reading click counters from KV", async () => {
+	it("lists a full page with the stored D1 click totals", async () => {
 		const secret = await seedApiKey();
 		for (let i = 0; i < 25; i++) {
 			await seedLink({
-				slug: `no-kv-${i.toString().padStart(2, "0")}`,
+				slug: `page-${i.toString().padStart(2, "0")}`,
 				createdAt: new Date(Date.UTC(2026, 6, 10, 12, i)),
-				clicks: String(i)
+				clicks: i
 			});
 		}
-		let clickReads = 0;
-		const noClickReadsEnv = {
-			...env,
-			CLICKS: new Proxy(env.CLICKS, {
-				get(target, property, receiver) {
-					if (property === "get") {
-						return () => {
-							clickReads++;
-							throw new Error("unexpected click KV read");
-						};
-					}
-					return Reflect.get(target, property, receiver);
-				}
-			})
-		} as Env;
 
 		const response = await workerFetch(
 			authedRequest("/api/v1/links", secret),
-			noClickReadsEnv,
+			env as Env,
 			createExecutionContext()
 		);
 		const body = await response.json<{
@@ -294,9 +274,8 @@ describe("owned links CRUD", () => {
 		}>();
 
 		expect(response.status).toBe(200);
-		expect(clickReads).toBe(0);
 		expect(body.links).toHaveLength(25);
-		expect(body.links[0]).toMatchObject({ slug: "no-kv-24", clicks: 24 });
+		expect(body.links[0]).toMatchObject({ slug: "page-24", clicks: 24 });
 	});
 
 	it("gets owned link detail and rejects wrong owners", async () => {
@@ -310,7 +289,7 @@ describe("owned links CRUD", () => {
 		await seedLink({
 			slug: "owned",
 			createdAt: new Date("2026-07-10T09:00:00.000Z"),
-			clicks: "12"
+			clicks: 12
 		});
 
 		const ownResponse = await workerFetch(
@@ -359,7 +338,7 @@ describe("owned links CRUD", () => {
 		await seedLink({
 			slug: "owned",
 			createdAt: new Date("2026-07-10T09:00:00.000Z"),
-			clicks: "2"
+			clicks: 2
 		});
 		await seedLink({
 			slug: "anon",
@@ -382,7 +361,6 @@ describe("owned links CRUD", () => {
 		);
 		expect(ownedDelete.status).toBe(204);
 		expect(await env.UWU.get("owned")).toBeNull();
-		expect(await env.CLICKS.get("owned")).toBeNull();
 		expect(
 			await drizzle(env.DB).select().from(links).where(eq(links.slug, "owned")).all()
 		).toHaveLength(0);

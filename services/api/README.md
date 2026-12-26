@@ -16,7 +16,7 @@ scheduled (cron) handler, and the `Enforcement` Durable Object export.
 | Area | Files |
 | --- | --- |
 | Redirects | `redirect.ts` (KV hot path), `slugs.ts`, `normalize.ts` |
-| Links API | `links.ts`, `link-reconciliation.ts`, `click-materialization.ts` |
+| Links API | `links.ts`, `link-reconciliation.ts`, `click-counter.ts` |
 | API keys | `keys.ts`, `keys-routes.ts` |
 | Auth & identity | `auth.ts` (Clerk JWT + API-key verification), `identity.ts`, `crypto-utils.ts` |
 | Billing | `billing-routes.ts`, `billing-shared.ts`, `stripe-webhook.ts` |
@@ -33,7 +33,6 @@ Declared in `wrangler.jsonc`:
 | Binding | Type | Purpose |
 | --- | --- | --- |
 | `UWU` | KV | Redirect keys, reserved/dedup indexes, `banned:<domain>` blocklist |
-| `CLICKS` | KV | Legacy per-slug click counters, drained into D1 by cron |
 | `CLICK_EVENTS` | Analytics Engine | Raw click events (created on first write) |
 | `DB` | D1 (`uwu-land`) | Users, links, API keys, Stripe/Clerk state |
 | `ENFORCEMENT` | Durable Object | Rate limiting, abuse enforcement and per-slug link reconciliation |
@@ -50,7 +49,7 @@ most 10 per IP per slug a minute). The object writes the exact total to
 `links.clicks` five minutes after its first unflushed hit, then deletes its
 state, so only recently clicked links hold any.
 
-Cron triggers: `*/5 * * * *` reconciles links and drains legacy CLICKS counters;
+Cron triggers: `*/5 * * * *` reconciles links;
 `0 6 * * *` refreshes the ban list, prunes expired account tombstones and webhook
 replay records, and checks for subscriptions left behind by deleted accounts.
 

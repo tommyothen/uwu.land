@@ -10,7 +10,6 @@ import {
 	clerkWebhook,
 	purgeExpiredAccountTombstones
 } from "./clerk-webhook";
-import { drainLegacyClickCounters } from "./click-materialization";
 import {
 	createKey,
 	deleteKey,
@@ -131,7 +130,6 @@ export function createWorker(options: WorkerOptions = {}): ExportedHandler<Env> 
 		scheduled: (event, env, ctx) => {
 			if (event.cron === "*/5 * * * *") {
 				ctx.waitUntil(reconcilePendingLinks(env));
-				ctx.waitUntil(drainLegacyClickCounters(env));
 			} else if (event.cron === "0 6 * * *") {
 				ctx.waitUntil(syncBannedDomains(env));
 				ctx.waitUntil(purgeExpiredAccountTombstones(env.DB));

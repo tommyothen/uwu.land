@@ -65,7 +65,6 @@ async function createdSlug(response: Response, url: string, ownerId: string | nu
 describe("anonymous link creation", () => {
 	beforeEach(async () => {
 		await clearKv(env.UWU);
-		await clearKv(env.CLICKS);
 		await resetD1(env.DB);
 		// Durable Object state outlives each test, and most tests here create
 		// under example.com, so reset its per-domain anonymous cap.
@@ -83,9 +82,6 @@ describe("anonymous link creation", () => {
 		expect(response.status).toBe(201);
 		expect(body.url).toBe("https://example.com/ok");
 		expect(body.short_url).toBe(`https://uwu.land/${body.slug}`);
-		// Publication does not seed the click counter; every reader treats an
-		// absent key as zero, and the first click creates it.
-		expect(await env.CLICKS.get(body.slug)).toBeNull();
 
 		const redirect = await workerFetch(
 			new Request(body.short_url),

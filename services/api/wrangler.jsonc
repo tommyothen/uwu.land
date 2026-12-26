@@ -23,16 +23,13 @@
   "ratelimits": [
     { "name": "CLICK_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }
   ],
-  // CLICKS holds the legacy per-slug counters. Nothing increments it any more;
-  // the cron in src/click-materialization.ts drains it, then it can go.
   "kv_namespaces": [
-    { "binding": "UWU", "id": "8303f7a9d3d24bb2997663f8c1d3904e" },
-    { "binding": "CLICKS", "id": "c9fdaa00d93a420a97b700bd580f0153" }
+    { "binding": "UWU", "id": "8303f7a9d3d24bb2997663f8c1d3904e" }
   ],
   "analytics_engine_datasets": [
     { "binding": "CLICK_EVENTS", "dataset": "uwu_click_events" }
   ],
-  // Reconcile links and drain legacy CLICKS counters every five minutes; daily
+  // Reconcile links every five minutes. Daily
   // at 06:00 UTC: refresh the blocklist, purge expired account tombstones, and
   // sweep Stripe subscriptions orphaned by account deletion.
   "triggers": {

@@ -14,12 +14,12 @@ describe("redirects", () => {
 	beforeEach(async () => {
 		await resetD1(env.DB);
 		await clearKv(env.UWU);
-		await clearKv(env.CLICKS);
 	});
 
-	it("redirects hits to the stored URL and counts them on top of the legacy KV total", async () => {
+	it("redirects hits to the stored URL and counts them on top of the D1 total", async () => {
 		await env.UWU.put("abcde", "https://example.com/a");
-		await env.CLICKS.put("abcde", "1");
+		await env.DB.prepare("INSERT INTO links (slug, url, source, clicks, created_at) VALUES (?, ?, ?, ?, 0)")
+			.bind("abcde", "https://example.com/a", "web-anon", 1).run();
 		const ctx = createExecutionContext();
 
 		const response = await workerFetch(
@@ -34,8 +34,6 @@ describe("redirects", () => {
 		expect(response.headers.get("location")).toBe("https://example.com/a");
 		await waitOnExecutionContext(ctx);
 		expect(await env.CLICK_COUNTER.getByName("abcde").clicks("abcde")).toBe(2);
-		// The hot path no longer writes KV.
-		expect(await env.CLICKS.get("abcde")).toBe("1");
 	});
 
 	it("still redirects but stops counting after 10 hits per IP per slug a minute", async () => {
