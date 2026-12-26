@@ -4,10 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThemeToggle } from "@/components/theme-toggle";
 import App, { Layout } from "./root";
 
-vi.mock("@clerk/react-router", () => ({
-	ClerkProvider: ({ children }: { children: ReactNode }) => children
-}));
-
 // Stands in for the real shell so the test can see whether the root decided to
 // mount Clerk at all, without pulling the SDK in.
 vi.mock("./clerk-shell", () => ({

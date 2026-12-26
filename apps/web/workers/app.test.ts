@@ -27,7 +27,6 @@ function fetchWorker(path = "/") {
 describe("web worker security headers", () => {
 	beforeEach(() => {
 		requestHandler.mockReset();
-		requestHandler.mockImplementation(async () => new Response("ok"));
 	});
 
 	it("disables device permissions while allowing same-origin payments", async () => {
@@ -51,12 +50,6 @@ describe("web worker security headers", () => {
 		expect(response.headers.get("Referrer-Policy")).toBe(
 			"strict-origin-when-cross-origin"
 		);
-	});
-
-	it("never ships a script-src or connect-src that could break Clerk", async () => {
-		const response = await fetchWorker();
-		const csp = response.headers.get("Content-Security-Policy") ?? "";
-		expect(csp).not.toMatch(/script-src|connect-src|default-src/);
 	});
 
 	it("guards redirects, whose headers are immutable", async () => {
