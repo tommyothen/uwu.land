@@ -119,6 +119,15 @@ describe("Clerk user webhook", () => {
 		expect(await findUser("user_invalid")).toBeUndefined();
 	});
 
+	it.each(["user.created", "user.updated", "user.deleted"])(
+		"rejects %s without its required event data",
+		async (type) => {
+			const response = await sendWebhook({ type, timestamp: 100, data: { id: "user_incomplete" } });
+			expect(response.status).toBe(400);
+			expect(await drizzle(env.DB).select().from(clerkWebhookEvents).all()).toEqual([]);
+		}
+	);
+
 	it("stores the normalized primary email identity on user creation", async () => {
 		await sendWebhook(userUpsertPayload("user.created", "user_identity", [
 			{ id: "email_secondary", email_address: "other@example.com" },
