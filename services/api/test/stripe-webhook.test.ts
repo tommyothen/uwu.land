@@ -1507,7 +1507,7 @@ describe("Stripe lifetime checkout webhook", () => {
 			priceId: env.STRIPE_PRICE_ID_YEARLY
 		});
 		expect((await sendInjectedWebhook(late, { stripeFetch })).status).toBe(500);
-		expect(await findSubscription("sub_user_test")).toBeUndefined();
+		expect(await findSubscription("sub_user_test")).toMatchObject({ eventId: late.id });
 		expect((await sendInjectedWebhook(late, { stripeFetch })).status).toBe(200);
 		const echo = payload("customer.subscription.updated", "active", {
 			eventTimestamp: 101, priceId: env.STRIPE_PRICE_ID_YEARLY
@@ -1520,6 +1520,53 @@ describe("Stripe lifetime checkout webhook", () => {
 		expect(init?.method).toBe("POST");
 		expect(String(init?.body)).toBe("cancel_at_period_end=true");
 		expect(await findTier("user_test")).toBe("pro");
+	});
+
+	it("reconciles a subscription committed between the lifetime read and write, including retries", async () => {
+		const lifetime = sessionPayload({ metadataUserId: "user_test" });
+		const subscription = payload("customer.subscription.created", "active");
+		let attempts = 0;
+		const stripeFetch = stripeFetchWithNoRefunds((url) => {
+			if (url.includes("/disputes?")) return Response.json({ data: [] });
+			attempts++;
+			return new Response(null, { status: attempts === 1 ? 503 : 200 });
+		});
+		// Pause checkout at its write boundary. Neither handler has seen
+		// the other's rows when the subscription starts its transaction.
+		const DB = new Proxy(env.DB, {
+			get(target, property) {
+				if (property === "batch") {
+					return async (statements: D1PreparedStatement[]) => {
+						expect((await sendInjectedWebhook(subscription, { stripeFetch })).status).toBe(200);
+						return target.batch(statements);
+					};
+				}
+				const value = Reflect.get(target, property, target);
+				return typeof value === "function" ? value.bind(target) : value;
+			}
+		});
+		const first = await sendInjectedWebhook(lifetime, { stripeFetch, envOverride: { DB } });
+		expect(first.status).toBe(500);
+		expect(await findWebhookEvent(lifetime.id)).toBeDefined();
+		expect(await findWebhookEvent(subscription.id)).toBeDefined();
+		expect((await sendInjectedWebhook(lifetime, { stripeFetch })).status).toBe(200);
+		expect((await sendInjectedWebhook(lifetime, { stripeFetch })).status).toBe(200);
+		expect(attempts).toBe(2);
+		const [url, init] = subscriptionCall(stripeFetch);
+		expect(url).toBe("https://api.stripe.com/v1/subscriptions/sub_user_test");
+		expect(String(init?.body)).toBe("cancel_at_period_end=true");
+	});
+
+	it("ignores a stale active event after a newer terminal event for a lifetime buyer", async () => {
+		await sendWebhook(sessionPayload({ metadataUserId: "user_test" }));
+		await sendWebhook(payload("customer.subscription.deleted", "canceled", { eventTimestamp: 200 }));
+		const stripeFetch = vi.fn<typeof fetch>();
+		const response = await sendInjectedWebhook(
+			payload("customer.subscription.updated", "active", { eventTimestamp: 100 }),
+			{ stripeFetch }
+		);
+		expect(response.status).toBe(200);
+		expect(stripeFetch).not.toHaveBeenCalled();
 	});
 
 	it("keeps a lifetime holder pro when their subscription is deleted", async () => {

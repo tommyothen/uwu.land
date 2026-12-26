@@ -58,6 +58,7 @@ interface ParsedSubscriptionEvent {
 type PurchaseStatus = typeof stripeLifetimePurchases.$inferSelect.status;
 
 interface SubscriptionEvent extends ParsedSubscriptionEvent {
+	cancellationScheduled?: boolean;
 	userId: string;
 }
 
@@ -113,7 +114,7 @@ export async function stripeWebhook(
 		.bind(rawEvent.id)
 		.first();
 	if (replay !== null) {
-		return new Response(null, { status: 200 });
+		return finishRenewals(c, options, rawEvent.id);
 	}
 	if (!RELEVANT_EVENT_TYPES.has(rawEvent.type)) {
 		return new Response(null, { status: 200 });
@@ -133,7 +134,8 @@ export async function stripeWebhook(
 		rawEvent.type === "checkout.session.completed" ||
 		rawEvent.type === "checkout.session.async_payment_succeeded"
 	) {
-		return handleCheckoutSessionCompleted(c, rawEvent, object, options);
+		const response = await handleCheckoutSessionCompleted(c, rawEvent, object, options);
+		return response.ok ? finishRenewals(c, options, rawEvent.id) : response;
 	}
 
 	if (rawEvent.type === "charge.refunded") {
@@ -240,45 +242,17 @@ export async function stripeWebhook(
 		return new Response(null, { status: 200 });
 	}
 
-	// An earlier Checkout can complete after lifetime activation. Schedule
-	// before recording the event so a failed Stripe request remains retryable.
-	// Stripe sends an update for our own change, so ignore the echo.
-	if (
-		rawEvent.type !== "customer.subscription.deleted" &&
-		object?.cancel_at_period_end !== true &&
-		configuredPriceIds(c.env).includes(parsed.priceId) &&
-		await c.env.DB.prepare(
-			`SELECT 1 FROM stripe_lifetime_purchases
-			 WHERE user_id = ? AND status = 'paid' AND price_id IN (?, ?)
-			   AND ? NOT IN (${TERMINAL_STATUS_SQL})
-			   AND NOT EXISTS (
-			     SELECT 1 FROM stripe_subscriptions WHERE id = ?
-			       AND (event_timestamp > ? OR (event_timestamp = ? AND status != 'incomplete'))
-			   ) LIMIT 1`
-		)
-			.bind(
-				userId, ...configuredLifetimePriceIds(c.env), parsed.status,
-				parsed.subscriptionId, parsed.eventTimestamp, parsed.eventTimestamp
-			)
-			.first()
-	) {
-		const secret = c.env.STRIPE_SECRET_KEY;
-		if (!secret || (await cancelStripeSubscription(
-			options.stripeFetch ?? fetch, secret, parsed.subscriptionId, "at_period_end"
-		)) === "failed") {
-			return c.text("Unable to cancel Stripe subscription.", 500);
-		}
-	}
-
+	// The write batch checks for lifetime access after applying the event.
+	// Stripe sends an update for our own cancellation, so ignore the echo.
 	await applySubscriptionEvent(
 		c.env.DB,
 		c.env,
-		{ ...parsed, userId },
+		{ ...parsed, userId, cancellationScheduled: object?.cancel_at_period_end === true },
 		rawEvent.type === "customer.subscription.deleted",
 		existing?.user_id,
 		existingCustomer?.user_id ?? userId
 	);
-	return new Response(null, { status: 200 });
+	return finishRenewals(c, options, parsed.eventId);
 }
 
 // Fails OPEN on a missing or unparseable header: an intermediary that strips
@@ -440,7 +414,70 @@ export async function applySubscriptionEvent(
 	if (oldUserId !== undefined && oldUserId !== event.userId) {
 		statements.push(tierRecomputeStatement(db, env, oldUserId));
 	}
+	if (!isDeleted && !event.cancellationScheduled && configuredPriceIds(env).includes(event.priceId)) {
+		statements.push(queueRenewals(env, event.userId, event.eventId, event.eventTimestamp, []));
+	}
 	await db.batch(statements);
+}
+
+// Both write batches run this after the upsert. Whichever commits second
+// sees the overlap, even when both handlers initially saw an empty account.
+// Markers share the receipt retention window and survive a failed Stripe call.
+function queueRenewals(
+	env: Env,
+	userId: string,
+	eventId: string,
+	timestamp: number,
+	handled: string[]
+) {
+	return env.DB.prepare(
+		`INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at)
+		 SELECT ? || s.id, ?, ? FROM stripe_subscriptions s
+		 JOIN stripe_lifetime_purchases p ON p.user_id = s.user_id
+		 WHERE s.user_id = ? AND (s.event_id = ? OR p.event_id = ?)
+		   AND s.id NOT IN (SELECT value FROM json_each(?))
+		   AND s.price_id IN (?, ?) AND s.status NOT IN (${TERMINAL_STATUS_SQL})
+		   AND p.price_id IN (?, ?) AND p.status = 'paid'
+		 ON CONFLICT (id) DO NOTHING`
+	).bind(
+		`renewal:${eventId}:`, timestamp, Date.now(), userId, eventId, eventId,
+		JSON.stringify(handled), ...configuredPriceIds(env), ...configuredLifetimePriceIds(env)
+	);
+}
+
+async function finishRenewals(
+	c: Context<{ Bindings: Env }>,
+	options: StripeWebhookOptions,
+	eventId: string
+) {
+	// ':' and ';' are adjacent in SQLite's binary ordering. Restrict the
+	// primary key scan to this receipt, then recheck ownership and entitlement
+	// in case a deletion, refund or terminal update won before redelivery.
+	const key = `renewal:${eventId}`;
+	const { results } = await c.env.DB.prepare(
+		`SELECT DISTINCT s.id FROM stripe_webhook_events e
+		 JOIN stripe_subscriptions s ON s.id = substr(e.id, length(?) + 2)
+		 JOIN stripe_lifetime_purchases p ON p.user_id = s.user_id
+		 LEFT JOIN stripe_customers c ON c.customer_id = s.customer_id
+		 WHERE e.id >= ? AND e.id < ? AND (s.event_id = ? OR p.event_id = ?)
+		   AND (c.user_id IS NULL OR c.user_id = s.user_id)
+		   AND s.price_id IN (?, ?) AND s.status NOT IN (${TERMINAL_STATUS_SQL})
+		   AND p.price_id IN (?, ?) AND p.status = 'paid'`
+	).bind(
+		key, `${key}:`, `${key};`, eventId, eventId,
+		...configuredPriceIds(c.env), ...configuredLifetimePriceIds(c.env)
+	).all<{ id: string }>();
+	for (const { id } of results) {
+		const secret = c.env.STRIPE_SECRET_KEY;
+		if (!secret || (await cancelStripeSubscription(
+			options.stripeFetch ?? fetch, secret, id, "at_period_end"
+		)) === "failed") {
+			return c.text("Unable to cancel Stripe subscription.", 500);
+		}
+		await c.env.DB.prepare("DELETE FROM stripe_webhook_events WHERE id = ?")
+			.bind(`${key}:${id}`).run();
+	}
+	return new Response(null, { status: 200 });
 }
 
 // Recomputes a single user's tier from D1, the source of truth: `pro` iff an
@@ -747,6 +784,7 @@ async function handleCheckoutSessionCompleted(
 			eventId,
 			userId
 		),
+		queueRenewals(c.env, userId, eventId, eventTimestamp, liveSubscriptions.results.map(({ id }) => id)),
 		tierRecomputeStatement(c.env.DB, c.env, userId)
 	]);
 	return new Response(null, { status: 200 });
