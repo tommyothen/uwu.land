@@ -107,15 +107,16 @@ export async function stripeWebhook(
 		return c.text("Invalid webhook payload.", 400);
 	}
 
+	if (!RELEVANT_EVENT_TYPES.has(rawEvent.type)) {
+		return new Response(null, { status: 200 });
+	}
+
 	const replay = await c.env.DB.prepare(
 		"SELECT 1 FROM stripe_webhook_events WHERE id = ?"
 	)
 		.bind(rawEvent.id)
 		.first();
 	if (replay !== null) {
-		return new Response(null, { status: 200 });
-	}
-	if (!RELEVANT_EVENT_TYPES.has(rawEvent.type)) {
 		return new Response(null, { status: 200 });
 	}
 
