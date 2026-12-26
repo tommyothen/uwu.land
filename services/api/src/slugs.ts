@@ -68,10 +68,6 @@ export function isReservedSlug(slug: string): boolean {
 	return RESERVED.has(slug.toLowerCase());
 }
 
-export function isValidCustomSlug(slug: string): boolean {
-	return SLUG_RE.test(slug) && !isReservedSlug(slug);
-}
-
 export async function generateSlug(
 	kv: KVNamespace,
 	generateId: IdGenerator = randomSlug,
