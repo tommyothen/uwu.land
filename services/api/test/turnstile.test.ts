@@ -155,7 +155,8 @@ describe("keyless anonymous creates", () => {
 		count: number,
 		prefix: string,
 		ip: string,
-		token?: string
+		token?: string,
+		testEnv: Env = turnstileEnv
 	) {
 		const statuses: number[] = [];
 		for (let index = 0; index < count; index++) {
@@ -163,7 +164,7 @@ describe("keyless anonymous creates", () => {
 				token === undefined
 					? { url: `https://${prefix}${index}.example/` }
 					: { url: `https://${prefix}${index}.example/`, turnstile_token: token };
-			statuses.push((await create(body, turnstileEnv, ip)).status);
+			statuses.push((await create(body, testEnv, ip)).status);
 		}
 		return statuses;
 	}
@@ -213,53 +214,30 @@ describe("keyless anonymous creates", () => {
 		expect(await createMany(3, "kl-junk-none", ip)).toEqual([201, 201, 201]);
 	});
 
-	it("applies the per-domain cap to keyless creates", async () => {
-		stubSiteverify(true);
-		for (let index = 0; index < 10; index++) {
-			const result = await create(
-				{ url: `https://k${index}.keyless-capped.example/` },
-				turnstileEnv,
-				`198.51.100.${200 + index}`
-			);
-			expect(result.status).toBe(201);
-		}
-
-		const over = await create(
-			{ url: "https://over.keyless-capped.example/" },
-			turnstileEnv,
-			"198.51.100.250"
-		);
-		expect(over).toMatchObject({ status: 429, body: { code: "domain_rate_limited" } });
-	});
-
 	it("still applies while the secret is unset", async () => {
-		const ip = "203.0.113.133";
-
-		const statuses: number[] = [];
-		for (let index = 0; index < 4; index++) {
-			statuses.push(
-				(await create({ url: `https://kl-unset${index}.example/` }, env as Env, ip)).status
-			);
-		}
-
+		const statuses = await createMany(4, "kl-unset", "203.0.113.133", undefined, env as Env);
 		expect(statuses).toEqual([201, 201, 201, 429]);
 	});
 });
 
 describe("anonymous per-domain daily cap", () => {
-	it("caps fresh links per registrable domain across subdomains and IPs", async () => {
+	it.each([
+		{ domain: "keyless-capped.example", other: "other.example", bindings: turnstileEnv },
+		{ domain: "capped.co.uk", other: "other.co.uk", bindings: env as Env }
+	])("caps keyless creates across subdomains and IPs for $domain", async ({ domain, other, bindings }) => {
+		const { siteverify } = stubSiteverify(true);
 		for (let index = 0; index < 10; index++) {
 			const result = await create(
-				{ url: `https://s${index}.capped.co.uk/x` },
-				env as Env,
+				{ url: `https://s${index}.${domain}/x` },
+				bindings,
 				`198.51.100.${index}`
 			);
 			expect(result.status).toBe(201);
 		}
 
 		const over = await workerFetch(
-			createRequest({ url: "https://another.capped.co.uk/y" }, "198.51.100.50"),
-			env as Env,
+			createRequest({ url: `https://another.${domain}/y` }, "198.51.100.50"),
+			bindings,
 			createExecutionContext()
 		);
 		expect(over.status).toBe(429);
@@ -267,8 +245,9 @@ describe("anonymous per-domain daily cap", () => {
 		expect(Number(over.headers.get("Retry-After"))).toBeGreaterThan(0);
 
 		// A sibling under the same public suffix is a different registrant.
-		const sibling = await create({ url: "https://other.co.uk/" }, env as Env, "198.51.100.51");
+		const sibling = await create({ url: `https://${other}/` }, bindings, "198.51.100.51");
 		expect(sibling.status).toBe(201);
+		expect(siteverify).not.toHaveBeenCalled();
 	});
 
 	it("does not count dedupe hits against the cap", async () => {
