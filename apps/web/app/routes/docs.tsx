@@ -99,6 +99,11 @@ const ERROR_CODES: readonly [status: string, code: string, when: ReactNode][] = 
 		"429",
 		"domain_rate_limited",
 		"Anonymous links to this destination domain hit their daily cap."
+	],
+	[
+		"503",
+		"publication_pending",
+		"Publication is still in progress or an anonymous link for this URL is awaiting deletion. Retry the same request shortly."
 	]
 ];
 
