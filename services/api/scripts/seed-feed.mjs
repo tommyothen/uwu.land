@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { applyGuards, BAN_FEEDS, fetchFeed, parseFeed } from "../src/ban-feeds.ts";
-import { linkPagesOnDomains, markForDeletion } from "./domain-sweep.mjs";
+import { markDomainLinksForDeletion } from "./domain-sweep.mjs";
 import { bannedKeyNames, runWrangler } from "./wrangler.mjs";
 
 // Bulk-adds a feed's current domains, for the first import the daily sync's
@@ -66,11 +66,7 @@ if (missing.length > 0) {
 // After the keys, as in `pnpm ban`, so nothing can be created behind the sweep.
 // Sweeps every accepted domain, not just the new ones, so re-running finishes
 // a sweep that failed after the keys were written.
-let marked = 0;
-for (const rows of linkPagesOnDomains(accepted)) {
-	markForDeletion(rows);
-	marked += rows.length;
-}
+const marked = markDomainLinksForDeletion(accepted);
 console.log(`Banned ${missing.length} domain(s) as "${feed.source}"; marked ${marked} existing link(s) for deletion.`);
 
 function parseOptions() {

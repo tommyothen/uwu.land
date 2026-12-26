@@ -1,6 +1,6 @@
 import { getDomain } from "tldts";
 import { canonicalHostname } from "../src/normalize.ts";
-import { d1Rows, runWrangler } from "./wrangler.mjs";
+import { d1Changes, d1Rows } from "./wrangler.mjs";
 
 // Rows read per D1 query. URLs are capped at 2048 characters on input, so even
 // a page of worst-case percent-encoded URLs stays well inside
@@ -36,14 +36,7 @@ export function parseBannableDomain(value) {
 	return getDomain(hostname, { allowPrivateDomains: true }) === null ? null : hostname;
 }
 
-/**
- * Yields live links whose host is one of `domains` or a subdomain of one, a
- * page at a time. Pages are read lazily, so a caller that marks each page
- * before asking for the next keeps every Wrangler response bounded. Keyset
- * pagination on slug rather than OFFSET, because marked rows leave the result
- * set. Domains go in groups of DOMAINS_PER_QUERY, so seeding a whole feed costs
- * a handful of queries rather than one per domain.
- */
+// Use slug keysets because each update removes rows from the next page.
 export function* linkPagesOnDomains(domains) {
 	for (let index = 0; index < domains.length; index += DOMAINS_PER_QUERY) {
 		const group = domains.slice(index, index + DOMAINS_PER_QUERY);
@@ -65,21 +58,24 @@ export function* linkPagesOnDomains(domains) {
 	}
 }
 
-/**
- * Hands links to the worker's reconciler, which removes their KV entries
- * (including the `urlmap:` dedup key) and then the row, on its next cron pass.
- * Each row matches on the URL that was read as well as the slug, so a slug
- * freed and reused since the read is left alone.
- */
-export function markForDeletion(rows) {
+// Recheck both slug and URL in case a slug was reused after the read.
+export function markDomainLinksForDeletion(domains) {
+	let marked = 0;
+	for (const rows of linkPagesOnDomains(domains)) {
+		marked += markForDeletion(rows);
+	}
+	return marked;
+}
+
+function markForDeletion(rows) {
+	let marked = 0;
 	let clauses = [];
 	let length = 0;
 	const flush = () => {
 		if (clauses.length === 0) return;
-		runWrangler([
-			"d1", "execute", "uwu-land", "--remote", "--command",
+		marked += d1Changes(
 			`UPDATE links SET lifecycle_state = 'pending_delete' WHERE lifecycle_state IN ('active', 'pending_publish') AND (${clauses.join(" OR ")})`
-		]);
+		);
 		clauses = [];
 		length = 0;
 	};
@@ -90,6 +86,7 @@ export function markForDeletion(rows) {
 		length += clause.length + 4;
 	}
 	flush();
+	return marked;
 }
 
 function urlIsUnderDomain(url, domain) {
