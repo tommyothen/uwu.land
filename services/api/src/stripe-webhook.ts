@@ -608,15 +608,15 @@ async function handleCheckoutSessionCompleted(
 
 	// Check before scheduling cancellation, then check the local markers
 	// again inside the insert in case a reversal arrived during Stripe I/O.
-	const reversalKeys = [`refunded:${paymentIntent}`, `disputed:${paymentIntent}`];
-	const existing = await c.env.DB.prepare(
+	const { refunded, disputed } = await reversalKeys(paymentIntent);
+	const readPurchase = c.env.DB.prepare(
 		`SELECT COALESCE(
 			(SELECT status FROM stripe_lifetime_purchases WHERE id = ?),
 			${REVERSAL_STATUS_SQL}
 		) AS status`
 	)
-		.bind(sessionId, ...reversalKeys)
-		.first<{ status: PurchaseStatus | null }>();
+		.bind(sessionId, refunded, disputed);
+	const existing = await readPurchase.first<{ status: PurchaseStatus | null }>();
 	const purchaseSecret = c.env.STRIPE_SECRET_KEY;
 	let purchaseStatus: PurchaseStatus = existing?.status ?? "paid";
 	if (!existing?.status && purchaseSecret) {
@@ -659,6 +659,12 @@ async function handleCheckoutSessionCompleted(
 			);
 		} else {
 			for (const { id } of liveSubscriptions.results) {
+				// A reversal can commit during the Stripe lookup or a previous
+				// cancellation. Check again before stopping each renewal.
+				const latest = await readPurchase.first<PurchaseStatus>("status");
+				if (latest === "refunded" || latest === "disputed") {
+					break;
+				}
 				if (
 					(await cancelStripeSubscription(
 						options.stripeFetch ?? fetch,
@@ -710,7 +716,8 @@ async function handleCheckoutSessionCompleted(
 			customer,
 			priceId,
 			userId,
-			...reversalKeys,
+			refunded,
+			disputed,
 			purchaseStatus,
 			eventTimestamp,
 			eventId,
@@ -731,8 +738,16 @@ async function handleCheckoutSessionCompleted(
 	return new Response(null, { status: 200 });
 }
 
-// These keys cannot collide with Stripe event ids. They expire alongside
-// unreferenced receipts after 30 days. Older checkouts still query Stripe.
+// Unmatched reversals can belong to unrelated invoices. Keep only a digest
+// in the replay table, which expires unreferenced records after 30 days.
+async function reversalKeys(paymentIntent: string) {
+	const digest = bufferToHex(await crypto.subtle.digest(
+		"SHA-256",
+		new TextEncoder().encode(paymentIntent)
+	));
+	return { refunded: `refunded:${digest}`, disputed: `disputed:${digest}` };
+}
+
 const REVERSAL_STATUS_SQL = `CASE
 	WHEN EXISTS (SELECT 1 FROM stripe_webhook_events WHERE id = ?) THEN 'refunded'
 	WHEN EXISTS (SELECT 1 FROM stripe_webhook_events WHERE id = ?) THEN 'disputed'
@@ -749,6 +764,7 @@ async function reverseLifetimePurchase(
 	eventTimestamp: number
 ): Promise<boolean> {
 	const db = env.DB;
+	const keys = await reversalKeys(paymentIntent);
 	const [purchases] = await db.batch<{ user_id: string }>([
 		db.prepare(
 			"SELECT user_id FROM stripe_lifetime_purchases WHERE payment_intent_id = ? LIMIT 1"
@@ -759,7 +775,7 @@ async function reverseLifetimePurchase(
 				SELECT 1 FROM stripe_lifetime_purchases WHERE payment_intent_id = ?
 			 )
 			 ON CONFLICT (id) DO NOTHING`
-		).bind(`${status}:${paymentIntent}`, eventTimestamp, Date.now(), paymentIntent)
+		).bind(keys[status], eventTimestamp, Date.now(), paymentIntent)
 	]);
 	const purchase = purchases?.results[0];
 	if (!purchase) {

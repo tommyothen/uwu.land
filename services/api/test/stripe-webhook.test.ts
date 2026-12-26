@@ -1214,9 +1214,18 @@ describe("Stripe lifetime checkout webhook", () => {
 	it.each(["refunded", "disputed"] as const)(
 		"records a purchase as %s when the reversal lands during a stale Stripe lookup",
 		async (status) => {
+			await sendWebhook(
+				payload("customer.subscription.created", "active", {
+					userId: "user_life",
+					subscriptionId: "sub_keep"
+				})
+			);
 			const stripeFetch = vi.fn<typeof fetch>(async (input) => {
 				if (String(input).includes("/disputes?")) {
 					return Response.json({ data: [] });
+				}
+				if (String(input).includes("/subscriptions/")) {
+					return Response.json({ cancel_at_period_end: true });
 				}
 				const reversal = status === "refunded"
 					? await sendWebhook(chargePayload({ paymentIntent: "pi_test" }))
@@ -1228,7 +1237,10 @@ describe("Stripe lifetime checkout webhook", () => {
 			});
 			const session = sessionPayload();
 			expect((await sendInjectedWebhook(session, { stripeFetch })).status).toBe(200);
-			expect(await findTier("user_life")).toBe("free");
+			expect(stripeFetch.mock.calls.some(([url]) => String(url).includes("/subscriptions/"))).toBe(false);
+			expect(await findTier("user_life")).toBe("pro");
+			const events = await drizzle(env.DB).select().from(stripeWebhookEvents).all();
+			expect(events.some(({ id }) => id.includes("pi_test"))).toBe(false);
 			expect(await drizzle(env.DB).select().from(stripeLifetimePurchases).all())
 				.toMatchObject([{ status }]);
 		}
