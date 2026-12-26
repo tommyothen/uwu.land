@@ -13,12 +13,7 @@ import { getDomain } from "tldts";
 import * as z from "zod";
 import { clientIp, ipKey, isIpBlocked, recordBannedAttempt } from "./abuse";
 import { isAccountOnlyDestination } from "./account-only";
-import {
-	AuthError,
-	type AuthOptions,
-	type AuthPrincipal,
-	resolveAuth
-} from "./auth";
+import type { AuthOptions, AuthPrincipal } from "./auth";
 import { isBannedHostname, isBannedPath } from "./banned";
 import {
 	configuredLifetimePriceIds,
@@ -30,7 +25,7 @@ import { hashKey } from "./keys";
 import { reconcileLink } from "./link-reconciliation";
 import { canonicalHostname, normalizeUrl } from "./normalize";
 import { DurableObjectFixedWindow } from "./rate-limit";
-import { readJson } from "./request-utils";
+import { authOrResponse, readJson, requireAuth } from "./request-utils";
 import {
 	generateSlug,
 	type IdGenerator,
@@ -55,10 +50,6 @@ const RANDOM_SLUG_ATTEMPTS = 20;
 const MAX_HOST_LABELS = 10;
 const ANON_DOMAIN_CREATES_PER_DAY = 10;
 
-type AuthenticatedPrincipal = Extract<
-	AuthPrincipal,
-	{ kind: "key" | "session" }
->;
 type LinkRow = typeof linksTable.$inferSelect;
 type NewLink = typeof linksTable.$inferInsert;
 
@@ -456,34 +447,6 @@ export async function linkStats(
 		slug,
 		clicks: await c.env.CLICK_COUNTER.getByName(slug).clicks(slug)
 	});
-}
-
-async function authOrResponse(
-	c: Context<{ Bindings: Env }>,
-	options?: AuthOptions
-): Promise<AuthPrincipal | Response> {
-	try {
-		return await resolveAuth(c.req.raw, c.env, c.executionCtx, options);
-	} catch (error) {
-		if (error instanceof AuthError) {
-			return errorResponse(401, "unauthorized", "Unauthorized.");
-		}
-		throw error;
-	}
-}
-
-async function requireAuth(
-	c: Context<{ Bindings: Env }>,
-	options?: AuthOptions
-): Promise<AuthenticatedPrincipal | Response> {
-	const auth = await authOrResponse(c, options);
-	if (auth instanceof Response) {
-		return auth;
-	}
-	if (auth.kind === "anon") {
-		return errorResponse(401, "unauthorized", "Authentication required.");
-	}
-	return auth;
 }
 
 async function limitCreate(

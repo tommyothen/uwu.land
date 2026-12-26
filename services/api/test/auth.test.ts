@@ -6,12 +6,11 @@ import {
 import { apiKeys, deletedUsers, users } from "@uwu/db/schema";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { Hono } from "hono";
 import { beforeEach, describe, expect, it } from "vitest";
-import { authMiddleware, resolveAuth } from "../src/auth";
+import { resolveAuth } from "../src/auth";
 import { insertUserUnlessDeleted } from "../src/deletion";
 import { generateApiKey, hashKey } from "../src/keys";
-import type { Env } from "../src/worker";
+import { createApp } from "../src/worker";
 import { observeD1, resetD1 } from "./helpers/d1";
 import { createJwt, testIssuer } from "./helpers/jwt";
 
@@ -27,43 +26,27 @@ async function seedUser(
 	await db.insert(users).values({ id, tier, emailHash, limitedUntil }).run();
 }
 
-async function seedApiKey({
-	id = "key_123",
-	userId = "user_123",
-	secret = "uwu_testSecret000000000000000000",
-	revokedAt = null,
-	lastUsedAt = null
-}: {
-	id?: string;
-	userId?: string;
-	secret?: string;
-	revokedAt?: Date | null;
-	lastUsedAt?: Date | null;
+const testSecret = "uwu_testSecret000000000000000000";
+
+async function seedApiKey({ revokedAt, lastUsedAt }: {
+	revokedAt?: Date;
+	lastUsedAt?: Date;
 } = {}) {
-	const db = drizzle(env.DB);
-	await db.insert(apiKeys)
-		.values({
-			id,
-			userId,
-			name: "Test key",
-			keyHash: await hashKey(secret),
-			displayPrefix: secret.slice(0, 12),
-			revokedAt,
-			lastUsedAt
-		})
-		.run();
-	return { id, userId, secret };
+	const secret = testSecret;
+	await drizzle(env.DB).insert(apiKeys).values({
+		id: "key_123",
+		userId: "user_123",
+		name: "Test key",
+		keyHash: await hashKey(secret),
+		displayPrefix: secret.slice(0, 12),
+		revokedAt,
+		lastUsedAt
+	}).run();
+	return secret;
 }
 
-function withAuthorizedParties(value: string): Env {
-	return {
-		...(env as Env),
-		CLERK_AUTHORIZED_PARTIES: value
-	} as unknown as Env;
-}
-
-function bearer(secret: string, url = "https://uwu.land/api/v1/me"): Request {
-	return new Request(url, {
+function bearer(secret: string): Request {
+	return new Request("https://uwu.land/api/v1/me", {
 		headers: { authorization: `Bearer ${secret}` }
 	});
 }
@@ -79,7 +62,7 @@ describe("API key helpers", () => {
 	});
 });
 
-describe("auth middleware", () => {
+describe("authentication", () => {
 	beforeEach(async () => {
 		await resetD1(env.DB);
 	});
@@ -89,7 +72,7 @@ describe("auth middleware", () => {
 
 		const auth = await resolveAuth(
 			new Request("https://uwu.land/api/v1/links"),
-			env as Env,
+			env,
 			ctx
 		);
 
@@ -105,7 +88,7 @@ describe("auth middleware", () => {
 		const ctx = createExecutionContext();
 		const now = new Date("2026-07-10T10:00:00.000Z");
 
-		const auth = await resolveAuth(bearer(seeded.secret), env as Env, ctx, {
+		const auth = await resolveAuth(bearer(seeded), env, ctx, {
 			now: () => now
 		});
 		await waitOnExecutionContext(ctx);
@@ -113,73 +96,42 @@ describe("auth middleware", () => {
 		expect(auth).toEqual({
 			emailHash: "email_hash_123",
 			kind: "key",
-			keyId: "key_123",
 			limitedUntil,
 			suspended: false,
 			tier: "pro",
 			userId: "user_123"
 		});
-		const db = drizzle(env.DB);
-		const [afterFirstUse] = await db
-			.select()
-			.from(apiKeys)
-			.where(eq(apiKeys.id, "key_123"))
-			.all();
-		expect(afterFirstUse?.lastUsedAt).toEqual(now);
+		const key = drizzle(env.DB).select().from(apiKeys).where(eq(apiKeys.id, "key_123"));
+		expect((await key.get())?.lastUsedAt).toEqual(now);
 
 		const ctx2 = createExecutionContext();
-		await resolveAuth(bearer(seeded.secret), env as Env, ctx2, {
+		await resolveAuth(bearer(seeded), env, ctx2, {
 			now: () => new Date("2026-07-10T10:30:00.000Z")
 		});
 		await waitOnExecutionContext(ctx2);
 
-		const [afterSecondUse] = await db
-			.select()
-			.from(apiKeys)
-			.where(eq(apiKeys.id, "key_123"))
-			.all();
-		expect(afterSecondUse?.lastUsedAt).toEqual(now);
+		expect((await key.get())?.lastUsedAt).toEqual(now);
 	});
 
-	it("rejects revoked and wrong API keys with the error envelope", async () => {
+	it.each([
+		["revoked API key", testSecret],
+		["unknown API key", "uwu_missing"],
+		["invalid JWT", "not-a-jwt"],
+		["null JWT header", `${btoa("null")}.e30.sig`]
+	] as const)("returns a 401 envelope from /me for a %s", async (_, token) => {
 		await seedUser();
-		const revoked = await seedApiKey({
-			id: "key_revoked",
-			secret: "uwu_revoked00000000000000000000",
-			revokedAt: new Date("2026-07-10T09:00:00.000Z")
-		});
-		const app = new Hono<{ Bindings: Env }>();
-		app.use("/protected", authMiddleware());
-		app.get("/protected", (c) => c.json({ ok: true }));
-
-		const revokedResponse = await app.fetch(
-			bearer(revoked.secret, "https://uwu.land/protected"),
-			env as Env,
-			createExecutionContext()
-		);
-		const wrongResponse = await app.fetch(
-			bearer("uwu_missing00000000000000000000", "https://uwu.land/protected"),
-			env as Env,
-			createExecutionContext()
-		);
-
-		await expect(revokedResponse.json()).resolves.toMatchObject({
-			code: "unauthorized",
-			status: 401
-		});
-		expect(revokedResponse.status).toBe(401);
-		await expect(wrongResponse.json()).resolves.toMatchObject({
-			code: "unauthorized",
-			status: 401
-		});
-		expect(wrongResponse.status).toBe(401);
+		await seedApiKey({ revokedAt: new Date() });
+		const app = createApp({ auth: { clerkIssuer: testIssuer, jwks: { keys: [] } } });
+		const response = await app.fetch(bearer(token), env, createExecutionContext());
+		expect(response.status).toBe(401);
+		await expect(response.json()).resolves.toMatchObject({ code: "unauthorized", status: 401 });
 	});
 
 	it("verifies Clerk session JWTs against an injected JWKS and upserts users", async () => {
 		const { jwt, jwks } = await createJwt("user_jwt");
 		const ctx = createExecutionContext();
 
-		const auth = await resolveAuth(bearer(jwt), env as Env, ctx, {
+		const auth = await resolveAuth(bearer(jwt), env, ctx, {
 			clerkIssuer: testIssuer,
 			jwks
 		});
@@ -232,13 +184,13 @@ describe("auth middleware", () => {
 		const { jwt, jwks } = await createJwt("user_123");
 
 		const viaKey = await resolveAuth(
-			bearer(seeded.secret),
-			env as Env,
+			bearer(seeded),
+			env,
 			createExecutionContext()
 		);
 		const viaSession = await resolveAuth(
 			bearer(jwt),
-			env as Env,
+			env,
 			createExecutionContext(),
 			{ clerkIssuer: testIssuer, jwks }
 		);
@@ -255,7 +207,7 @@ describe("auth middleware", () => {
 			.run();
 
 		await expect(
-			resolveAuth(bearer(jwt), env as Env, createExecutionContext(), {
+			resolveAuth(bearer(jwt), env, createExecutionContext(), {
 				clerkIssuer: testIssuer,
 				jwks
 			})
@@ -292,7 +244,7 @@ describe("auth middleware", () => {
 
 		const auth = await resolveAuth(
 			bearer(jwt),
-			env as Env,
+			env,
 			createExecutionContext(),
 			{
 				clerkIssuer: iss,
@@ -326,8 +278,8 @@ describe("auth middleware", () => {
 			}
 		};
 
-		await resolveAuth(bearer(jwt), env as Env, createExecutionContext(), options);
-		await resolveAuth(bearer(jwt), env as Env, createExecutionContext(), options);
+		await resolveAuth(bearer(jwt), env, createExecutionContext(), options);
+		await resolveAuth(bearer(jwt), env, createExecutionContext(), options);
 
 		expect(fetchCount).toBe(1);
 	});
@@ -354,7 +306,7 @@ describe("auth middleware", () => {
 			now: () => now
 		};
 		const resolve = (jwt: string) =>
-			resolveAuth(bearer(jwt), env as Env, createExecutionContext(), options);
+			resolveAuth(bearer(jwt), env, createExecutionContext(), options);
 
 		// Primes the cache with the old JWKS.
 		await resolve(oldKey.jwt);
@@ -382,91 +334,19 @@ describe("auth middleware", () => {
 		expect(fetchCount).toBe(3);
 	});
 
-	it("accepts a session JWT whose azp is an authorized party", async () => {
-		const { jwt, jwks } = await createJwt(
-			"user_azp_ok",
-			testIssuer,
-			"test-key-1",
-			"https://app.uwu.land"
-		);
-
-		const auth = await resolveAuth(
-			bearer(jwt),
-			withAuthorizedParties("https://app.uwu.land,http://localhost:3000"),
-			createExecutionContext(),
-			{ clerkIssuer: testIssuer, jwks }
-		);
-
-		expect(auth).toMatchObject({ kind: "session", userId: "user_azp_ok" });
-	});
-
-	it("rejects a session JWT minted for a different authorized party", async () => {
-		const { jwt, jwks } = await createJwt(
-			"user_azp_other_app",
-			testIssuer,
-			"test-key-1",
-			"https://other-app.example"
-		);
-
-		await expect(
-			resolveAuth(
-				bearer(jwt),
-				withAuthorizedParties("https://app.uwu.land"),
-				createExecutionContext(),
-				{ clerkIssuer: testIssuer, jwks }
-			)
-		).rejects.toThrow("Unauthorized");
-		expect(await drizzle(env.DB).select().from(users).all()).toEqual([]);
-	});
-
-	it("skips the azp check when CLERK_AUTHORIZED_PARTIES is empty", async () => {
-		const { jwt, jwks } = await createJwt("user_azp_off");
-
-		const auth = await resolveAuth(
-			bearer(jwt),
-			withAuthorizedParties(""),
-			createExecutionContext(),
-			{ clerkIssuer: testIssuer, jwks }
-		);
-
-		expect(auth).toMatchObject({ kind: "session", userId: "user_azp_off" });
-	});
-
-	it("rejects invalid Clerk session JWTs with the error envelope", async () => {
-		const app = new Hono<{ Bindings: Env }>();
-		app.use(
-			"/protected",
-			authMiddleware({ clerkIssuer: testIssuer, jwks: { keys: [] } })
-		);
-		app.get("/protected", (c) => c.json({ ok: true }));
-
-		const response = await app.fetch(
-			bearer("not-a-jwt", "https://uwu.land/protected"),
-			env as Env,
-			createExecutionContext()
-		);
-
-		expect(response.status).toBe(401);
-		await expect(response.json()).resolves.toMatchObject({
-			code: "unauthorized",
-			status: 401
-		});
-	});
-
-	it("rejects a JWT whose header is JSON null instead of crashing", async () => {
-		const app = new Hono<{ Bindings: Env }>();
-		app.use(
-			"/protected",
-			authMiddleware({ clerkIssuer: testIssuer, jwks: { keys: [] } })
-		);
-		app.get("/protected", (c) => c.json({ ok: true }));
-
-		const response = await app.fetch(
-			bearer(`${btoa("null")}.e30.sig`, "https://uwu.land/protected"),
-			env as Env,
-			createExecutionContext()
-		);
-
-		expect(response.status).toBe(401);
+	it.each([
+		{ parties: "https://app.uwu.land,http://localhost:3000", azp: "https://app.uwu.land", allowed: true },
+		{ parties: "https://app.uwu.land", azp: "https://other-app.example", allowed: false },
+		{ parties: "", azp: undefined, allowed: true }
+	])("checks azp $azp against '$parties'", async ({ parties, azp, allowed }) => {
+		const { jwt, jwks } = await createJwt("user_azp", testIssuer, "test-key-1", azp);
+		const auth = resolveAuth(bearer(jwt), { ...env, CLERK_AUTHORIZED_PARTIES: parties },
+			createExecutionContext(), { clerkIssuer: testIssuer, jwks });
+		if (allowed) {
+			await expect(auth).resolves.toMatchObject({ kind: "session", userId: "user_azp" });
+		} else {
+			await expect(auth).rejects.toThrow("Unauthorized");
+			expect(await drizzle(env.DB).select().from(users).all()).toEqual([]);
+		}
 	});
 });
