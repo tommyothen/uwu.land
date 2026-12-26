@@ -49,13 +49,18 @@ test("dsar.mjs requires a Clerk key even for incomplete exports", () => {
 
 test("only an empty Clerk list means no account", () => {
 	const email = "a@example.com";
-	const user = { id: "user_1", email_addresses: [{ email_address: email }] };
+	const user = { id: "user_1", email_addresses: [{ email_address: email, verification: { status: "verified" } }] };
 	assert.equal(selectClerkUser([], email), null);
 	assert.equal(selectClerkUser([user], email), user);
 	for (const response of [null, {}, [null], [{}], [user, user], [{ id: user.id }]]) {
 		assert.throws(() => selectClerkUser(response, email), /Clerk/);
 	}
 	assert.throws(() => selectClerkUser([user], "a+tag@example.com"), /mismatched/);
+	for (const verification of [undefined, { status: "unverified" }]) {
+		const secondary = { email_address: "other@example.com", verification };
+		const account = { ...user, email_addresses: [...user.email_addresses, secondary] };
+		assert.throws(() => selectClerkUser([account], secondary.email_address), /mismatched/);
+	}
 });
 
 // These vectors mirror src/identity.ts. If normalization changes there,

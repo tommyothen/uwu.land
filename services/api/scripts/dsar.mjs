@@ -131,7 +131,8 @@ export function selectClerkUser(users, email) {
 	// The abuse-prevention hash merges aliases and cannot establish ownership.
 	if (!isClerkUserId(user?.id) || !Array.isArray(user.email_addresses) ||
 		!user.email_addresses.some((address) =>
-			typeof address?.email_address === "string" &&
+			address?.verification?.status === "verified" &&
+			typeof address.email_address === "string" &&
 			address.email_address.toLowerCase() === email.toLowerCase()
 		)) {
 		throw new Error("Invalid or mismatched Clerk user.");
