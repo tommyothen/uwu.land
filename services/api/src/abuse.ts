@@ -2,6 +2,11 @@ export const ABUSE_THRESHOLD = 5;
 export const ABUSE_WINDOW_SECONDS = 3_600;
 export const IP_BLOCK_SECONDS = 86_400;
 
+export function clientIp(request: Request): string | null {
+	// Without runtime metadata, client-supplied IP headers are untrusted.
+	return request.cf == null ? null : request.headers.get("CF-Connecting-IP");
+}
+
 /**
  * The bucket every IP-based control keys on: the anonymous create quota, the
  * stats limit and the abuse block. IPv6 collapses to its /64, the smallest
@@ -9,10 +14,8 @@ export const IP_BLOCK_SECONDS = 86_400;
  * buys nothing. IPv4, including IPv4-mapped IPv6, keys on the bare address.
  */
 export function ipKey(request: Request): string {
-	// Without runtime metadata, client-supplied IP headers are untrusted.
-	if (request.cf == null) return "direct";
-	const ip = request.headers.get("CF-Connecting-IP");
-	if (ip === null) return "unknown";
+	const ip = clientIp(request);
+	if (ip === null) return request.cf == null ? "direct" : "unknown";
 	return ip.includes(":") ? ipv6Key(ip) : ip;
 }
 

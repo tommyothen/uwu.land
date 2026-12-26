@@ -95,20 +95,20 @@ describe("Turnstile on anonymous creates", () => {
 		expect(result).toMatchObject({ status: 403, body: { code: "turnstile_failed" } });
 	});
 
-	it("creates once siteverify accepts, passing the secret, token and client IP", async () => {
+	it.each(["203.0.113.121", "2001:db8:1:2::abcd"])("passes the full client address %s to siteverify", async (ip) => {
 		const { forms } = stubSiteverify(true);
 
 		const result = await create(
 			{ url: "https://ts-valid.example/", turnstile_token: "tok_ok" },
 			turnstileEnv,
-			"203.0.113.121"
+			ip
 		);
 
 		expect(result.status).toBe(201);
 		expect(forms).toEqual([{
 			secret: SECRET,
 			response: "tok_ok",
-			remoteip: "203.0.113.121"
+			remoteip: ip
 		}]);
 	});
 
@@ -124,7 +124,7 @@ describe("Turnstile on anonymous creates", () => {
 		expect(siteverify).not.toHaveBeenCalled();
 	});
 
-	it("never asks API key callers for a token", async () => {
+	it("ignores even an invalid token for API key callers", async () => {
 		const { siteverify } = stubSiteverify(false);
 		const secret = "uwu_turnstile0000000000000000000000";
 		const db = drizzle(env.DB);
@@ -139,7 +139,7 @@ describe("Turnstile on anonymous creates", () => {
 				displayPrefix: secret.slice(0, 12)
 			})
 			.run();
-		const request = createRequest({ url: "https://ts-keyed.example/" });
+		const request = createRequest({ url: "https://ts-keyed.example/", turnstile_token: "bad" });
 		request.headers.set("authorization", `Bearer ${secret}`);
 
 		const response = await workerFetch(request, turnstileEnv, createExecutionContext());
