@@ -1,5 +1,10 @@
 import { apiKeys } from "@uwu/db/schema";
-import { TIERS } from "@uwu/shared";
+import {
+	type ApiKeySummary,
+	type CreateKeyResponse,
+	type ListKeysResponse,
+	TIERS
+} from "@uwu/shared";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import type { Context } from "hono";
@@ -81,7 +86,7 @@ export async function createKey(
 			name: parsed.data.name,
 			secret: generated.secret,
 			display_prefix: generated.displayPrefix
-		},
+		} satisfies CreateKeyResponse,
 		{ status: 201 }
 	);
 }
@@ -118,12 +123,12 @@ export async function listKeys(
 			display_prefix: row.displayPrefix,
 			created_at: new Date(row.createdAtMs).toISOString(),
 			last_used_at: row.lastUsedAt?.toISOString() ?? null
-		}))
-	});
+		} satisfies ApiKeySummary))
+	} satisfies ListKeysResponse);
 }
 
 export async function deleteKey(
-	c: Context<{ Bindings: Env }>,
+	c: Context<{ Bindings: Env }, "/api/v1/keys/:id">,
 	options: KeyRouteOptions = {}
 ): Promise<Response> {
 	const auth = await requireSession(c, options, "API keys cannot manage keys.");
@@ -132,9 +137,6 @@ export async function deleteKey(
 	}
 
 	const id = c.req.param("id");
-	if (id === undefined) {
-		return errorResponse(404, "not_found", "API key not found.");
-	}
 
 	const [revoked] = await drizzle(c.env.DB)
 		.update(apiKeys)

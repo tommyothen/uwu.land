@@ -11,6 +11,7 @@ import {
 	stripeWebhookEvents,
 	users
 } from "@uwu/db/schema";
+import type { CreateKeyResponse } from "@uwu/shared";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { assert, beforeEach, describe, expect, it } from "vitest";
@@ -237,64 +238,24 @@ describe("API key management", () => {
 		});
 	});
 
-	it("reports plan 'lifetime' when a paid lifetime purchase exists", async () => {
-		await seedLifetimePurchase(env.STRIPE_PRICE_ID_LIFETIME);
+	it.each([
+		{ lifetime: true, subscription: null, plan: "lifetime" },
+		{ lifetime: false, subscription: env.STRIPE_PRICE_ID_MONTHLY, plan: "monthly" },
+		{ lifetime: false, subscription: env.STRIPE_PRICE_ID_YEARLY, plan: "yearly" },
+		{ lifetime: false, subscription: null, plan: null },
+		{ lifetime: true, subscription: env.STRIPE_PRICE_ID_MONTHLY, plan: "lifetime" }
+	])("reports $plan for lifetime=$lifetime and subscription=$subscription", async ({
+		lifetime, subscription, plan
+	}) => {
+		if (lifetime) await seedLifetimePurchase(env.STRIPE_PRICE_ID_LIFETIME);
+		if (subscription !== null) await seedSubscription(subscription);
 		const { fetch, jwt } = await sessionFetch();
-
 		const response = await fetch(
 			request("/api/v1/me", jwt),
 			env as Env,
 			createExecutionContext()
 		);
-		await expect(response.json()).resolves.toMatchObject({ plan: "lifetime" });
-	});
-
-	it("reports plan 'monthly' for an entitling monthly subscription", async () => {
-		await seedSubscription(env.STRIPE_PRICE_ID_MONTHLY);
-		const { fetch, jwt } = await sessionFetch();
-
-		const response = await fetch(
-			request("/api/v1/me", jwt),
-			env as Env,
-			createExecutionContext()
-		);
-		await expect(response.json()).resolves.toMatchObject({ plan: "monthly" });
-	});
-
-	it("reports plan 'yearly' for an entitling yearly subscription", async () => {
-		await seedSubscription(env.STRIPE_PRICE_ID_YEARLY);
-		const { fetch, jwt } = await sessionFetch();
-
-		const response = await fetch(
-			request("/api/v1/me", jwt),
-			env as Env,
-			createExecutionContext()
-		);
-		await expect(response.json()).resolves.toMatchObject({ plan: "yearly" });
-	});
-
-	it("reports plan null when there is no billing", async () => {
-		const { fetch, jwt } = await sessionFetch();
-
-		const response = await fetch(
-			request("/api/v1/me", jwt),
-			env as Env,
-			createExecutionContext()
-		);
-		await expect(response.json()).resolves.toMatchObject({ plan: null });
-	});
-
-	it("prefers 'lifetime' over an entitling subscription", async () => {
-		await seedLifetimePurchase(env.STRIPE_PRICE_ID_LIFETIME);
-		await seedSubscription(env.STRIPE_PRICE_ID_MONTHLY);
-		const { fetch, jwt } = await sessionFetch();
-
-		const response = await fetch(
-			request("/api/v1/me", jwt),
-			env as Env,
-			createExecutionContext()
-		);
-		await expect(response.json()).resolves.toMatchObject({ plan: "lifetime" });
+		await expect(response.json()).resolves.toMatchObject({ plan });
 	});
 
 	it("reports the plan for API-key principals too", async () => {
@@ -318,18 +279,15 @@ describe("API key management", () => {
 			env as Env,
 			createExecutionContext()
 		);
-		const body = await response.json<{
-			id: string;
-			name: string;
-			secret: string;
-			display_prefix: string;
-		}>();
+		const body = await response.json<CreateKeyResponse>();
 
 		expect(response.status).toBe(201);
-		expect(body.id).toEqual(expect.any(String));
-		expect(body.name).toBe("Default");
-		expect(body.secret).toMatch(/^uwu_[0-9A-Za-z]{32}$/);
-		expect(body.display_prefix).toBe(body.secret.slice(0, 12));
+		expect(body).toStrictEqual({
+			id: expect.any(String),
+			name: "Default",
+			secret: expect.stringMatching(/^uwu_[0-9A-Za-z]{32}$/),
+			display_prefix: body.secret.slice(0, 12)
+		});
 
 		const [stored] = await drizzle(env.DB).select().from(apiKeys).all();
 		expect(stored).toMatchObject({
@@ -346,18 +304,16 @@ describe("API key management", () => {
 			env as Env,
 			createExecutionContext()
 		);
-		const listBody = await list.json<{
-			keys: Array<Record<string, unknown>>;
-		}>();
 		expect(list.status).toBe(200);
-		expect(listBody.keys).toHaveLength(1);
-		expect(listBody.keys[0]).toMatchObject({
-			id: body.id,
-			name: "Default",
-			display_prefix: body.display_prefix
+		await expect(list.json()).resolves.toStrictEqual({
+			keys: [{
+				id: body.id,
+				name: "Default",
+				display_prefix: body.display_prefix,
+				created_at: expect.any(String),
+				last_used_at: null
+			}]
 		});
-		expect(listBody.keys[0]).not.toHaveProperty("secret");
-		expect(listBody.keys[0]).not.toHaveProperty("key_hash");
 	});
 
 	it("stores seconds and lists new keys ahead of older millisecond rows", async () => {
@@ -431,6 +387,13 @@ describe("API key management", () => {
 			env as Env,
 			createExecutionContext()
 		);
+		expect(created.status).toBe(201);
+		const second = await fetch(
+			request("/api/v1/keys", jwt, "POST", { name: "Second" }),
+			env as Env,
+			createExecutionContext()
+		);
+		expect(second.status).toBe(201);
 		const { id } = await created.json<{ id: string }>();
 
 		const revoked = await fetch(
@@ -451,30 +414,21 @@ describe("API key management", () => {
 			.from(apiKeys)
 			.where(eq(apiKeys.userId, "user_session"))
 			.all();
-		expect(stored).toHaveLength(2);
-		expect(stored.filter(({ revokedAt }) => revokedAt === null)).toHaveLength(1);
+		expect(stored).toHaveLength(3);
+		expect(stored.filter(({ revokedAt }) => revokedAt === null)).toHaveLength(2);
 	});
 
 	it("leaves existing over-quota accounts unchanged", async () => {
 		const { fetch, jwt } = await sessionFetch();
 		const db = drizzle(env.DB);
 		await db.insert(users).values({ id: "user_session", tier: "free" }).run();
-		await db.insert(apiKeys).values([
-			{
-				id: "key_existing_1",
-				userId: "user_session",
-				name: "Existing 1",
-				keyHash: "1".repeat(64),
-				displayPrefix: "uwu_existing1"
-			},
-			{
-				id: "key_existing_2",
-				userId: "user_session",
-				name: "Existing 2",
-				keyHash: "2".repeat(64),
-				displayPrefix: "uwu_existing2"
-			}
-		]).run();
+		await db.insert(apiKeys).values([1, 2, 3].map((index) => ({
+			id: `key_existing_${index}`,
+			userId: "user_session",
+			name: `Existing ${index}`,
+			keyHash: String(index).repeat(64),
+			displayPrefix: `uwu_existing${index}`
+		}))).run();
 
 		const response = await fetch(
 			request("/api/v1/keys", jwt, "POST", { name: "Excess" }),
@@ -489,7 +443,7 @@ describe("API key management", () => {
 			.from(apiKeys)
 			.where(eq(apiKeys.userId, "user_session"))
 			.all();
-		expect(stored).toHaveLength(2);
+		expect(stored).toHaveLength(3);
 		expect(stored.every(({ revokedAt }) => revokedAt === null)).toBe(true);
 	});
 
