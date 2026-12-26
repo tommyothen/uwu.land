@@ -2,7 +2,7 @@
 
 import { useAuth } from "@clerk/react-router";
 import type { LinkSummary } from "@uwu/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Stamp } from "@/components/postal/stamp";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -90,30 +90,33 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 	}, [cursor, busy, getToken]);
 
 	// The row stays until the API confirms, so a live link never looks deleted.
-	async function confirmDelete(slug: string) {
-		setDeleting(true);
-		setError(null);
-		try {
-			const token = await getToken();
-			if (token === null) {
-				setError(SESSION_EXPIRED);
-				return;
+	const confirmDelete = useCallback(
+		async (slug: string) => {
+			setDeleting(true);
+			setError(null);
+			try {
+				const token = await getToken();
+				if (token === null) {
+					setError(SESSION_EXPIRED);
+					return;
+				}
+				await deleteLink(slug, token);
+				setLinks((current) => current?.filter((l) => l.slug !== slug) ?? null);
+			} catch (err) {
+				setError(friendlyError(err));
+			} finally {
+				setConfirming(null);
+				setDeleting(false);
 			}
-			await deleteLink(slug, token);
-			setLinks((current) => current?.filter((l) => l.slug !== slug) ?? null);
-		} catch (err) {
-			setError(friendlyError(err));
-		} finally {
-			setConfirming(null);
-			setDeleting(false);
-		}
-	}
+		},
+		[getToken]
+	);
 
-	async function copyShortUrl(link: LinkSummary) {
+	const copyShortUrl = useCallback(async (link: LinkSummary) => {
 		await navigator.clipboard.writeText(link.short_url);
 		setCopiedSlug(link.slug);
 		setTimeout(() => setCopiedSlug(null), 1500);
-	}
+	}, []);
 
 	if (links === null && error === null) {
 		return (
@@ -152,80 +155,16 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 			)}
 			<ul className="divide-y divide-border rounded-xl border border-border bg-card">
 				{(links ?? []).map((link) => (
-					<li
+					<LinkRow
 						key={link.slug}
-						className="flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between"
-					>
-						<div className="min-w-0">
-							<div className="flex flex-wrap items-center gap-2">
-								<Button
-									type="button"
-									onClick={() => copyShortUrl(link)}
-									title="Copy short link"
-									variant="ghost"
-									className="font-mono text-sm font-medium text-foreground transition hover:text-[color:var(--ring)]"
-								>
-									{link.short_url.replace(/^https?:\/\//, "")}
-								</Button>
-								{copiedSlug === link.slug && (
-									<span className="text-xs text-muted-foreground">
-										Copied
-									</span>
-								)}
-								{link.external_ref !== undefined && (
-									<Badge className="rounded-md bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-										{link.external_ref}
-									</Badge>
-								)}
-							</div>
-							<p
-								title={link.url}
-								className="mt-1 max-w-md truncate text-sm text-muted-foreground"
-							>
-								{link.url}
-							</p>
-						</div>
-						<div className="flex shrink-0 items-center gap-4 text-sm">
-							<span className="text-muted-foreground tabular-nums">
-								{link.clicks} {link.clicks === 1 ? "click" : "clicks"}
-							</span>
-							<span className="text-muted-foreground">
-								{new Date(link.created_at).toLocaleDateString()}
-							</span>
-							{confirming === link.slug ? (
-								<span className="flex items-center gap-2">
-									<Button
-										type="button"
-										onClick={() => confirmDelete(link.slug)}
-										disabled={deleting}
-										variant="destructive"
-										className="rounded-md px-2.5 py-1 text-xs font-medium"
-									>
-										{deleting ? "Deleting…" : "Confirm"}
-									</Button>
-									<Button
-										type="button"
-										onClick={() => setConfirming(null)}
-										disabled={deleting}
-										variant="ghost"
-										className="text-xs text-muted-foreground transition hover:text-foreground"
-									>
-										Cancel
-									</Button>
-								</span>
-							) : (
-								<Button
-									type="button"
-									onClick={() => setConfirming(link.slug)}
-									disabled={deleting}
-									variant="ghost"
-									className="text-xs text-muted-foreground transition hover:text-destructive"
-								>
-									Delete
-								</Button>
-							)}
-						</div>
-					</li>
+						link={link}
+						copied={copiedSlug === link.slug}
+						confirming={confirming === link.slug}
+						deleting={deleting}
+						setConfirming={setConfirming}
+						confirmDelete={confirmDelete}
+						copyShortUrl={copyShortUrl}
+					/>
 				))}
 			</ul>
 			{cursor !== undefined && (
@@ -244,3 +183,93 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 		</div>
 	);
 }
+
+const LinkRow = memo(function LinkRow({
+	link,
+	copied,
+	confirming,
+	deleting,
+	setConfirming,
+	confirmDelete,
+	copyShortUrl,
+}: {
+	link: LinkSummary;
+	copied: boolean;
+	confirming: boolean;
+	deleting: boolean;
+	setConfirming: (slug: string | null) => void;
+	confirmDelete: (slug: string) => Promise<void>;
+	copyShortUrl: (link: LinkSummary) => Promise<void>;
+}) {
+	return (
+		<li className="flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between">
+			<div className="min-w-0">
+				<div className="flex flex-wrap items-center gap-2">
+					<Button
+						type="button"
+						onClick={() => copyShortUrl(link)}
+						title="Copy short link"
+						variant="ghost"
+						className="font-mono text-sm font-medium text-foreground transition hover:text-[color:var(--ring)]"
+					>
+						{link.short_url.replace(/^https?:\/\//, "")}
+					</Button>
+					{copied && (
+						<span className="text-xs text-muted-foreground">Copied</span>
+					)}
+					{link.external_ref !== undefined && (
+						<Badge className="rounded-md bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+							{link.external_ref}
+						</Badge>
+					)}
+				</div>
+				<p
+					title={link.url}
+					className="mt-1 max-w-md truncate text-sm text-muted-foreground"
+				>
+					{link.url}
+				</p>
+			</div>
+			<div className="flex shrink-0 items-center gap-4 text-sm">
+				<span className="text-muted-foreground tabular-nums">
+					{link.clicks} {link.clicks === 1 ? "click" : "clicks"}
+				</span>
+				<span className="text-muted-foreground">
+					{new Date(link.created_at).toLocaleDateString()}
+				</span>
+				{confirming ? (
+					<span className="flex items-center gap-2">
+						<Button
+							type="button"
+							onClick={() => confirmDelete(link.slug)}
+							disabled={deleting}
+							variant="destructive"
+							className="rounded-md px-2.5 py-1 text-xs font-medium"
+						>
+							{deleting ? "Deleting…" : "Confirm"}
+						</Button>
+						<Button
+							type="button"
+							onClick={() => setConfirming(null)}
+							disabled={deleting}
+							variant="ghost"
+							className="text-xs text-muted-foreground transition hover:text-foreground"
+						>
+							Cancel
+						</Button>
+					</span>
+				) : (
+					<Button
+						type="button"
+						onClick={() => setConfirming(link.slug)}
+						disabled={deleting}
+						variant="ghost"
+						className="text-xs text-muted-foreground transition hover:text-destructive"
+					>
+						Delete
+					</Button>
+				)}
+			</div>
+		</li>
+	);
+});

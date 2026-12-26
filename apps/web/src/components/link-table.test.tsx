@@ -1,7 +1,7 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { deleteLink, listLinks } from "@/lib/api";
 import { LinkTable } from "./link-table";
 
@@ -104,6 +104,35 @@ describe("LinkTable", () => {
 		await waitFor(() =>
 			expect(screen.queryByText("uwu.land/aaaaa")).not.toBeInTheDocument()
 		);
+	});
+
+	it("moves confirmation between rows and locks both during deletion", async () => {
+		listLinksMock.mockResolvedValueOnce({ links: [rowA, rowB] });
+		let finishDelete!: () => void;
+		deleteLinkMock.mockReturnValueOnce(
+			new Promise<void>((resolve) => {
+				finishDelete = resolve;
+			})
+		);
+		const user = userEvent.setup();
+		render(<LinkTable />);
+		const [rowOne, rowTwo] = await screen.findAllByRole("listitem");
+		assert.isDefined(rowOne);
+		assert.isDefined(rowTwo);
+		const first = within(rowOne);
+		const second = within(rowTwo);
+
+		await user.click(first.getByText("Delete"));
+		await user.click(second.getByText("Delete"));
+		expect(first.getByText("Delete")).toBeEnabled();
+		await user.click(second.getByText("Confirm"));
+		expect(deleteLinkMock).toHaveBeenCalledWith(rowB.slug, "tok");
+		expect(first.getByText("Delete")).toBeDisabled();
+		expect(second.getByText("Cancel")).toBeDisabled();
+
+		finishDelete();
+		await waitFor(() => expect(first.getByText("Delete")).toBeEnabled());
+		expect(screen.queryByText("uwu.land/bbbbb")).not.toBeInTheDocument();
 	});
 
 	it("keeps the row and says why when the session has expired", async () => {
