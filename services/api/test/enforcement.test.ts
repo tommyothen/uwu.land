@@ -10,6 +10,7 @@ import {
 	ABUSE_WINDOW_SECONDS,
 	IP_BLOCK_SECONDS
 } from "../src/abuse";
+import { Enforcement } from "../src/enforcement";
 import { resetD1 } from "./helpers/d1";
 
 describe("atomic enforcement", () => {
@@ -113,6 +114,56 @@ describe("atomic enforcement", () => {
 				expect(setAlarm).toHaveBeenCalledTimes(1);
 			} finally {
 				setAlarm.mockRestore();
+			}
+		});
+	});
+
+	it("skips cleanup reads only when the live window matches the cached alarm", async () => {
+		const stub = env.ENFORCEMENT.getByName("test:cleanup-reads");
+		const now = Date.now();
+
+		await runInDurableObject(stub, async (instance, state) => {
+			const exec = vi.spyOn(state.storage.sql, "exec");
+			const selects = () => {
+				const reads = exec.mock.calls.filter(([sql]) => /^\s*SELECT/i.test(sql));
+				exec.mockClear();
+				return reads.length;
+			};
+			try {
+				await instance.limitFixedWindow(4, 60, now);
+				const first = selects();
+				await instance.limitFixedWindow(4, 60, now + 1);
+				const warm = selects();
+
+				const restarted = new Enforcement(state, env);
+				await restarted.limitFixedWindow(4, 60, now + 2);
+				const cold = selects();
+				await restarted.recordBannedAttempt(
+					{ threshold: 1, windowSeconds: 30, blockSeconds: 120 },
+					now
+				);
+				exec.mockClear();
+				await restarted.limitFixedWindow(4, 60, now + 3);
+				const mixed = selects();
+				expect(await state.storage.getAlarm()).toBe(now + 120_000);
+				expect(await restarted.limitFixedWindow(4, 60, now + 4)).toEqual({
+					allowed: false,
+					retryAfterSeconds: 60
+				});
+				const rejected = selects();
+				await restarted.limitFixedWindow(4, 90, now + 60_000);
+				const expired = selects();
+				expect(await state.storage.getAlarm()).toBe(now + 150_000);
+				expect({ first, warm, cold, mixed, rejected, expired }).toEqual({
+					first: 3,
+					warm: 1,
+					cold: 3,
+					mixed: 3,
+					rejected: 1,
+					expired: 3
+				});
+			} finally {
+				exec.mockRestore();
 			}
 		});
 	});
