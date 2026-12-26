@@ -548,19 +548,19 @@ async function anonymousLink(
 				ANON_DOMAIN_CREATES_PER_DAY,
 				CREATE_WINDOW_SECONDS
 			);
-		if (result !== "inserted") {
+		if (result !== "inserted" && result !== "conflict") {
 			// Another request may have taken the final slot for this very URL.
+			return (await dedupeAnonymousLink(env, urlHash, normalized)) ?? errorResponse(
+				429,
+				"domain_rate_limited",
+				"Too many anonymous links to this domain today.",
+				result.retryAfterSeconds
+			);
+		}
+		if (result === "conflict") {
 			const winner = await dedupeAnonymousLink(env, urlHash, normalized);
 			if (winner !== null) {
 				return winner;
-			}
-			if (result !== "conflict") {
-				return errorResponse(
-					429,
-					"domain_rate_limited",
-					"Too many anonymous links to this domain today.",
-					result.retryAfterSeconds
-				);
 			}
 			// The hash belongs to a link awaiting deletion, so no retry can claim
 			// it; scheduled reconciliation frees it shortly.
