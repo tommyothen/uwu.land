@@ -50,7 +50,6 @@ interface SessionPayload {
 			mode: string;
 			payment_status: string;
 			payment_intent?: string;
-			client_reference_id?: string;
 			metadata: Record<string, string>;
 		};
 	};
@@ -284,86 +283,30 @@ describe("Stripe subscription webhook", () => {
 		expect((await findSubscription("sub_paused"))?.status).toBe("paused");
 	});
 
-	it("makes same-second deletion win when update arrives first", async () => {
-		await sendWebhook(
-			payload("customer.subscription.updated", "active", {
-				userId: "user_update_delete",
-				subscriptionId: "sub_update_delete",
-				eventTimestamp: 200
-			})
-		);
-		await sendWebhook(
-			payload("customer.subscription.deleted", "canceled", {
-				userId: "user_update_delete",
-				subscriptionId: "sub_update_delete",
-				eventTimestamp: 200
-			})
-		);
+	const events = {
+		creation: ["customer.subscription.created", "incomplete"],
+		activation: ["customer.subscription.updated", "active"],
+		deletion: ["customer.subscription.deleted", "canceled"]
+	} as const;
 
-		expect((await findSubscription("sub_update_delete"))?.status).toBe("canceled");
-		expect(await findTier("user_update_delete")).toBe("free");
-	});
-
-	it("makes same-second deletion stick when update arrives second", async () => {
-		await sendWebhook(
-			payload("customer.subscription.deleted", "canceled", {
-				userId: "user_delete_update",
-				subscriptionId: "sub_delete_update",
+	it.each([
+		["activation", "deletion", "canceled", "free"],
+		["deletion", "activation", "canceled", "free"],
+		["creation", "activation", "active", "pro"],
+		["activation", "creation", "active", "pro"]
+	] as const)("resolves same-second %s then %s to %s", async (first, second, status, tier) => {
+		for (const event of [first, second]) {
+			const [type, state] = events[event];
+			const response = await sendWebhook(payload(type, state, {
+				userId: "user_tie",
+				subscriptionId: "sub_tie",
 				eventTimestamp: 200
-			})
-		);
-		await sendWebhook(
-			payload("customer.subscription.updated", "active", {
-				userId: "user_delete_update",
-				subscriptionId: "sub_delete_update",
-				eventTimestamp: 200
-			})
-		);
+			}));
+			expect(response.status).toBe(200);
+		}
 
-		expect((await findSubscription("sub_delete_update"))?.status).toBe("canceled");
-		expect(await findTier("user_delete_update")).toBe("free");
-	});
-
-	// Checkout emits created (incomplete) and updated (active) inside one
-	// second, in either delivery order. The paying subscriber must end up pro.
-	it("lets a same-second activation follow the incomplete creation", async () => {
-		await sendWebhook(
-			payload("customer.subscription.created", "incomplete", {
-				userId: "user_tie_created_first",
-				subscriptionId: "sub_tie_created_first",
-				eventTimestamp: 200
-			})
-		);
-		await sendWebhook(
-			payload("customer.subscription.updated", "active", {
-				userId: "user_tie_created_first",
-				subscriptionId: "sub_tie_created_first",
-				eventTimestamp: 200
-			})
-		);
-
-		expect((await findSubscription("sub_tie_created_first"))?.status).toBe("active");
-		expect(await findTier("user_tie_created_first")).toBe("pro");
-	});
-
-	it("keeps a same-second activation when the incomplete creation arrives late", async () => {
-		await sendWebhook(
-			payload("customer.subscription.updated", "active", {
-				userId: "user_tie_updated_first",
-				subscriptionId: "sub_tie_updated_first",
-				eventTimestamp: 200
-			})
-		);
-		await sendWebhook(
-			payload("customer.subscription.created", "incomplete", {
-				userId: "user_tie_updated_first",
-				subscriptionId: "sub_tie_updated_first",
-				eventTimestamp: 200
-			})
-		);
-
-		expect((await findSubscription("sub_tie_updated_first"))?.status).toBe("active");
-		expect(await findTier("user_tie_updated_first")).toBe("pro");
+		expect((await findSubscription("sub_tie"))?.status).toBe(status);
+		expect(await findTier("user_tie")).toBe(tier);
 	});
 
 	it("keeps a same-second recovery when the older unpaid event arrives late", async () => {
@@ -990,13 +933,23 @@ describe("Stripe lifetime checkout webhook", () => {
 			sessionId: "cs_replay_life"
 		});
 
-		await sendWebhook(first);
-		const response = await sendWebhook(first);
+		expect((await sendWebhook(first)).status).toBe(200);
+
+		// A different session avoids the purchase conflict guard. Only the
+		// event ID should prevent a second purchase from being processed.
+		const stripeFetch = vi.fn<typeof fetch>(async () => Response.json({ data: [] }));
+		const response = await sendInjectedWebhook(sessionPayload({
+			eventId: first.id,
+			metadataUserId: "user_replay_life",
+			sessionId: "cs_other",
+			paymentIntent: "pi_other"
+		}), { stripeFetch });
 
 		expect(response.status).toBe(200);
+		expect(stripeFetch).not.toHaveBeenCalled();
 		expect(
 			await drizzle(env.DB).select().from(stripeLifetimePurchases).all()
-		).toHaveLength(1);
+		).toMatchObject([{ id: "cs_replay_life" }]);
 	});
 
 	it("writes one row for a repeated session under a new event id", async () => {
@@ -1384,7 +1337,8 @@ describe("Stripe lifetime checkout webhook", () => {
 				sessionPayload({
 					eventId: "evt_lookup_fail",
 					metadataUserId: "user_lookup_fail",
-					sessionId: "cs_lookup_fail"
+					sessionId: "cs_lookup_fail",
+					paymentIntent: "pi_lookup_fail"
 				})
 			),
 			LIFETIME_ENV,
@@ -1392,7 +1346,7 @@ describe("Stripe lifetime checkout webhook", () => {
 		);
 
 		expect(stripeFetch).toHaveBeenCalledWith(
-			"https://api.stripe.com/v1/payment_intents/pi_test?expand[]=latest_charge",
+			"https://api.stripe.com/v1/payment_intents/pi_lookup_fail?expand[]=latest_charge",
 			expect.anything()
 		);
 		expect(response.status).toBe(200);
@@ -2084,10 +2038,7 @@ function payload(
 	};
 }
 
-// Builds a checkout.session.completed envelope. Attribution (metadataUserId,
-// clientReferenceId) and price are controlled independently so each test can
-// exercise exactly the branch it targets. `null` omits a field; `undefined`
-// falls back to the lifetime default.
+// Pass null to omit the payment intent or user metadata.
 function sessionPayload(
 	options: {
 		eventId?: string;
@@ -2098,7 +2049,6 @@ function sessionPayload(
 		paymentStatus?: string;
 		paymentIntent?: string | null;
 		metadataUserId?: string | null;
-		clientReferenceId?: string;
 		priceId?: string;
 	} = {}
 ): SessionPayload {
@@ -2117,9 +2067,6 @@ function sessionPayload(
 	};
 	if (options.paymentIntent !== null) {
 		object.payment_intent = options.paymentIntent ?? "pi_test";
-	}
-	if (options.clientReferenceId !== undefined) {
-		object.client_reference_id = options.clientReferenceId;
 	}
 	return {
 		id: options.eventId ?? `evt_${crypto.randomUUID()}`,
