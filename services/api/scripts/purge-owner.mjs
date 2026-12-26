@@ -9,9 +9,10 @@ import { d1Changes, d1Rows } from "./wrangler.mjs";
 // the scheduled reconciler removes them from KV and D1. Dry run unless --yes.
 // Always runs against production (--remote).
 
-// Rows listed per D1 query in a dry run. URLs are capped at 2048 characters
-// on input, so a page of them stays well inside wrangler.mjs's MAX_BUFFER.
-const PAGE_SIZE = 200;
+// Each page starts Wrangler and sorts the owner's remaining matches. At 500
+// rows, even 2048 input characters expanding to nine bytes each after percent
+// encoding give about 9 MiB of URLs against wrangler.mjs's 64 MiB buffer.
+const PAGE_SIZE = 500;
 
 // Mirrors DELETED_OWNER_HASH_PREFIX and deletedOwnerHash in
 // src/clerk-webhook.ts; keep the two in sync. The tests pin the same vector on

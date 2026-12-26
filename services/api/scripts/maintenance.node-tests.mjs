@@ -288,6 +288,32 @@ test("purge-domain.mjs only reports without --yes", () => {
 	assert.match(confirmed.stdout, /UPDATE links .*slug = 'apex' .*slug = 'sub'/);
 });
 
+test("purge-owner.mjs lists each slug once and only reports a total after the last page", () => {
+	const rows = Array.from({ length: 501 }, (_, index) => ({
+		slug: `s${String(index).padStart(3, "0")}`,
+		url: "https://example.com/"
+	}));
+	withStub(
+		`const sql = args.at(-1);
+const [, after, limit] = sql.match(/slug > '([^']*)' ORDER BY slug LIMIT ([0-9]+)/);
+if (after && sql.includes("user_drop")) process.exit(7);
+const results = ${JSON.stringify(rows)}.filter(row => row.slug > after).slice(0, Number(limit));
+console.log(JSON.stringify([{ results }]));`,
+		(run) => {
+			const result = run("purge-owner.mjs", ["user_abc"]);
+			assert.equal(result.status, 0, result.stderr);
+			assert.deepEqual(result.stdout.trimEnd().split("\n"), [
+				...rows.map(({ slug, url }) => `Would delete ${slug} (${url})`),
+				"501 link(s). Run again with --yes to delete them."
+			]);
+
+			const dropped = run("purge-owner.mjs", ["user_drop"]);
+			assert.equal(dropped.status, 7);
+			assert.doesNotMatch(dropped.stdout, /Run again/);
+		}
+	);
+});
+
 // --yes must not read the owner's links back (a large owner overflows the
 // Wrangler output buffer), so it reports the UPDATE's own change count.
 test("purge-owner.mjs --yes reports the UPDATE's change count without listing rows", () => {
