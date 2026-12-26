@@ -169,23 +169,43 @@ describe("link reconciliation", () => {
 		}
 	});
 
-	it("retries a dropped queued write once for the remaining callers", async () => {
+	it("isolates consecutive dropped writes and rereads for a delete queued during recovery", async () => {
 		const slug = "queue-retry";
 		await drizzle(env.DB).insert(links).values({ slug, url: "https://example.com", source: "web-anon", lifecycleState: "pending_publish" }).run();
 		await runInDurableObject(env.ENFORCEMENT.getByName(`link:${slug}`), async (instance) => {
 			const read = reconciliation.reconcileLinkState;
+			const recovered = barrier();
+			const release = barrier();
+			const dropWrite: typeof read = (storage, key) => read({
+				...storage,
+				UWU: failMutation(storage.UWU, { at: 1, count: 0 }, async () => {})
+			}, key);
 			const spy = vi.spyOn(reconciliation, "reconcileLinkState")
-				.mockImplementationOnce((storage, key) => read({
-					...storage,
-					UWU: failMutation(storage.UWU, { at: 1, count: 0 }, async () => {})
-				}, key));
+				.mockImplementationOnce(dropWrite)
+				.mockImplementationOnce(dropWrite)
+				.mockImplementationOnce(async (...args) => {
+					const result = await read(...args);
+					recovered.resolve();
+					await release.promise;
+					return result;
+				});
 			try {
-				const results = await Promise.allSettled(Array.from({ length: 8 }, () => instance.reconcileLink(slug)));
-				expect(results[0]).toMatchObject({ status: "rejected", reason: new Error("injected KV failure 1") });
-				expect(results.slice(1).every((result) => result.status === "fulfilled")).toBe(true);
-				expect(spy).toHaveBeenCalledTimes(2);
-				expect(await row(slug)).toMatchObject({ lifecycleState: "active", reconcileAttempts: 1 });
+				const burst = Promise.allSettled(Array.from({ length: 8 }, () => instance.reconcileLink(slug)));
+				await recovered.promise;
+				expect(await row(slug)).toMatchObject({ lifecycleState: "active", reconcileAttempts: 2 });
+				await drizzle(env.DB).update(links).set({ lifecycleState: "pending_delete" }).where(eq(links.slug, slug)).run();
+				const deletion = instance.reconcileLink(slug);
+				release.resolve();
+				const results = await burst;
+				await deletion;
+				for (const result of results.slice(0, 2)) {
+					expect(result).toMatchObject({ status: "rejected", reason: new Error("injected KV failure 1") });
+				}
+				expect(results.slice(2).every((result) => result.status === "fulfilled")).toBe(true);
+				expect(spy).toHaveBeenCalledTimes(4);
+				expect(await env.UWU.get(slug)).toBeNull();
 			} finally {
+				release.resolve();
 				spy.mockRestore();
 			}
 		});
