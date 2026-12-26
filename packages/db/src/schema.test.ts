@@ -3,14 +3,17 @@ import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { describe, expect, it } from "vitest";
+import journal from "../migrations/meta/_journal.json";
+
+const migrationsDirectory = new URL("../migrations/", import.meta.url);
+const migrations = readdirSync(migrationsDirectory)
+	.filter((file) => file.endsWith(".sql"))
+	.sort();
 
 function createSqlite() {
 	const sqlite = new Database(":memory:");
 	sqlite.pragma("foreign_keys = ON");
-	const migrationsDirectory = new URL("../migrations/", import.meta.url);
-	for (const migration of readdirSync(migrationsDirectory)
-		.filter((file) => file.endsWith(".sql"))
-		.sort()) {
+	for (const migration of migrations) {
 		const sql = readFileSync(new URL(migration, migrationsDirectory), "utf8");
 		sqlite.exec(sql.replaceAll("--> statement-breakpoint", ""));
 	}
@@ -132,11 +135,12 @@ describe("schema", () => {
 	});
 });
 
-it("applies lifetime migrations through the Drizzle journal", () => {
+it("applies every SQL migration in filename order through the Drizzle journal", () => {
+	expect(journal.entries.map(({ tag }) => `${tag}.sql`)).toEqual(migrations);
 	const sqlite = new Database(":memory:");
 	try {
 		migrate(drizzle(sqlite), {
-			migrationsFolder: new URL("../migrations/", import.meta.url).pathname
+			migrationsFolder: migrationsDirectory.pathname
 		});
 		expect(sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'stripe_lifetime_purchases'").get()).toBeDefined();
 		expect(sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'stripe_lifetime_purchases_payment_intent_idx'").get()).toBeDefined();
