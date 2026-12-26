@@ -75,6 +75,25 @@ const insertDeletedUser = (userId: string) =>
 	`INSERT INTO deleted_users (user_id, deleted_at) VALUES ('${userId}', 1)`;
 
 describe("schema", () => {
+	it("counts and lists active API keys by account without sorting", () => {
+		const sqlite = createSqlite();
+		const active = "FROM api_keys WHERE user_id = ? AND revoked_at IS NULL";
+		const count = `SELECT count(*) ${active}`;
+		const list = `SELECT id, name, display_prefix, created_at, last_used_at
+			${active} ORDER BY created_at DESC`;
+		const plan = (query: string) =>
+			sqlite.prepare<[string], { detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+				.all("user_1")
+				.map(({ detail }) => detail)
+				.join("\n");
+
+		const lookup = "api_keys_user_revoked_created_idx (user_id=? AND revoked_at=?)";
+		expect(plan(count)).toContain(`SEARCH api_keys USING COVERING INDEX ${lookup}`);
+		const listPlan = plan(list);
+		expect(listPlan).toContain(`SEARCH api_keys USING INDEX ${lookup}`);
+		expect(listPlan).not.toContain("USE TEMP B-TREE");
+	});
+
 	it("uses ordered owner indexes for list pagination plans", () => {
 		const sqlite = createSqlite();
 		seedOwnedLinks(sqlite);

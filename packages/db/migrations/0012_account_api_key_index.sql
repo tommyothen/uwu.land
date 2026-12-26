@@ -1,0 +1,1 @@
+CREATE INDEX `api_keys_user_revoked_created_idx` ON `api_keys` (`user_id`,`revoked_at`,`created_at`);
