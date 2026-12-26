@@ -191,7 +191,8 @@ test("DSAR exports only the subject's records and withholds ambiguous deletion h
 		globalThis.fetch = async (url) => {
 			const email = new URL(url).searchParams.get("email_address");
 			if (email) return Response.json(email === "a@example.com"
-				? [{ id: "user_1", email_addresses: [{ email_address: email }] }] : []);
+				? [{ id: "user_1", email_addresses: [{ email_address: email, verification: { status: "verified" } }] }] : []);
+			if (url.endsWith("/customers/cus_2")) return Response.json({ id: "cus_other" });
 			if (url.endsWith("/customers/cus_1")) return Response.json({ id: "cus_1" });
 			if (url.includes("/invoices?customer=cus_1&")) {
 				return Response.json({ data: [{ id: "in_1", customer: "cus_1" }], has_more: false });
@@ -217,6 +218,13 @@ test("DSAR exports only the subject's records and withholds ambiguous deletion h
 	assert.deepEqual(record.database.billing.lifetime_purchases, [{
 		id: "cs_1", price_id: "price_1", status: "refunded", latest_event_at: "2026-07-15T00:00:00.000Z"
 	}]);
+
+	db.exec("UPDATE stripe_customers SET customer_id = 'cus_2'");
+	const mismatch = run(email);
+	assert.equal(mismatch.status, 1);
+	assert.match(mismatch.stderr, /Invalid Stripe customer/);
+	assert.equal(mismatch.stdout, "");
+	db.exec("UPDATE stripe_customers SET customer_id = 'cus_1'");
 
 	db.prepare("INSERT INTO account_tombstones (event_id, email_hash, deleted_at) VALUES (?, ?, ?), (?, ?, ?)")
 		.run("first", emailIdentityHash(email), 1, "second", emailIdentityHash(email), 2);
