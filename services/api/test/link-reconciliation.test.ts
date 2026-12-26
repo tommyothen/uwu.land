@@ -176,8 +176,7 @@ describe("link reconciliation", () => {
 	}
 
 	it("lets healthy rows past permanently failing ones and flags the stuck rows", async () => {
-		// A full batch of rows that have failed for hours, ahead of a fresh publish
-		// in the index's natural (pending_delete first) order. Half are one failure
+		// A full batch of rows that have failed for hours. Half are one failure
 		// short of stuck and half fail for the 12th time in this run.
 		await env.DB.prepare(
 			`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
@@ -185,12 +184,17 @@ describe("link reconciliation", () => {
 			 SELECT 'stuck-' || i, 'https://example.com/', 'web-anon', 'pending_delete', CASE WHEN i <= 50 THEN ? ELSE ? END, ?, 0 FROM n`
 		).bind(STUCK_RECONCILE_ATTEMPTS - 2, STUCK_RECONCILE_ATTEMPTS - 1, Math.floor(Date.now() / 1000)).run();
 		await drizzle(env.DB).insert(links).values({ slug: "fresh", url: "https://example.com/fresh", source: "web-anon", lifecycleState: "pending_publish" }).run();
+		await drizzle(env.DB).insert(links).values([
+			{ slug: "live", url: "https://example.com/live", source: "api" },
+			{ slug: "older", url: "https://example.com/older", source: "api", lifecycleState: "pending_publish",
+				reconcileAttempts: STUCK_RECONCILE_ATTEMPTS - 1, lastReconcileAt: new Date(1000) }
+		]).run();
 		const attempted: string[] = [];
 		const ENFORCEMENT = {
 			getByName: () => ({
 				reconcileLink: async (slug: string) => {
 					attempted.push(slug);
-					if (slug.startsWith("stuck-")) throw new Error("permanent failure");
+					if (slug !== "fresh") throw new Error("permanent failure");
 				}
 			})
 		} as unknown as Env["ENFORCEMENT"];
@@ -199,7 +203,9 @@ describe("link reconciliation", () => {
 		try {
 			await reconcilePendingLinks({ DB: env.DB, ENFORCEMENT });
 			expect(attempted).toHaveLength(100);
-			expect(attempted).toContain("fresh");
+			expect(attempted[0]).toBe("fresh");
+			expect(attempted[51]).toBe("older");
+			expect(attempted).not.toContain("live");
 			const warning = JSON.parse(String(warn.mock.calls[0]?.[0]));
 			// The fewer-attempt half goes first, leaving room for 49 of the rest.
 			expect(warning).toMatchObject({ event: "link_reconciliation_stuck", count: 49 });

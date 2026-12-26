@@ -3,6 +3,7 @@ import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { describe, expect, it } from "vitest";
+import { links, pendingLink } from "./schema";
 
 function createSqlite() {
 	const sqlite = new Database(":memory:");
@@ -75,6 +76,19 @@ const insertDeletedUser = (userId: string) =>
 	`INSERT INTO deleted_users (user_id, deleted_at) VALUES ('${userId}', 1)`;
 
 describe("schema", () => {
+	it("reads pending links in retry order without sorting the backlog", () => {
+		const sqlite = createSqlite();
+		const query = drizzle(sqlite).select().from(links).where(pendingLink)
+			.orderBy(links.reconcileAttempts, links.lastReconcileAt).limit(100).toSQL();
+		const plan = sqlite.prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${query.sql}`)
+			.all(...query.params)
+			.map(({ detail }) => detail)
+			.join("\n");
+		expect(plan).toContain("USING INDEX links_pending_retry_idx");
+		expect(plan).not.toContain("USE TEMP B-TREE");
+		sqlite.close();
+	});
+
 	it("checks both Stripe event references by index during retention", () => {
 		const sqlite = createSqlite();
 		sqlite.exec(`

@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const users = sqliteTable("users", {
@@ -162,6 +163,10 @@ export const apiKeys = sqliteTable(
 	]
 );
 
+// SQLite matches partial indexes by expression. Unary + keeps the lifecycle
+// index from winning and forcing a sort of the entire pending queue.
+export const pendingLink = sql`+lifecycle_state IN ('pending_publish', 'pending_delete')`;
+
 export const links = sqliteTable(
 	"links",
 	{
@@ -193,6 +198,7 @@ export const links = sqliteTable(
 		index("links_owner_idx").on(t.ownerId, t.externalRef),
 		index("links_deleted_owner_hash_idx").on(t.deletedOwnerHash),
 		index("links_lifecycle_idx").on(t.lifecycleState, t.createdAt),
+		index("links_pending_retry_idx").on(t.reconcileAttempts, t.lastReconcileAt).where(pendingLink),
 		uniqueIndex("links_url_hash_unique").on(t.urlHash),
 		index("links_owner_created_slug_idx").on(
 			t.ownerId,

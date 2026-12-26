@@ -1,4 +1,4 @@
-import { links } from "@uwu/db/schema";
+import { links, pendingLink } from "@uwu/db/schema";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { isBannedHostname, isBannedPath } from "./banned";
@@ -73,13 +73,11 @@ async function removeLinkKv(env: Pick<Env, "UWU" | "CLICKS" | "CLICK_COUNTER">, 
 export const STUCK_RECONCILE_ATTEMPTS = 12;
 
 export async function reconcilePendingLinks(env: Pick<Env, "DB" | "ENFORCEMENT">): Promise<void> {
-	// Listing the pending states rather than negating "active" keeps the scan on
-	// links_lifecycle_idx; SQLite cannot use an index for an inequality here.
 	// Fewest attempts first, then least recently tried (never-tried NULLs sort
 	// first), so rows that keep failing back off behind healthy ones instead of
 	// filling the batch on every run.
 	const rows = await drizzle(env.DB).select().from(links)
-		.where(inArray(links.lifecycleState, ["pending_publish", "pending_delete"]))
+		.where(pendingLink)
 		.orderBy(asc(links.reconcileAttempts), asc(links.lastReconcileAt))
 		.limit(100).all();
 	const results = await Promise.allSettled(rows.map((row) => reconcileLink(env, row)));
