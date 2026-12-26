@@ -245,10 +245,16 @@ test("banned.mjs unban deletes the key ban wrote and the raw legacy key", () => 
 	assert.equal(suffix.stdout.match(/key delete/g)?.length, 1);
 });
 
+const seedUpdate = `else if (command.includes("UPDATE links")) {
+	if (!command.includes("slug = 'hit'")) process.exit(9);
+	console.log('[{"meta":{"changes":1}}]');
+}`;
+
 test("seed-feed.mjs bulk-writes only new, guarded domains, then sweeps them", () => {
 	withStub(
 		`if (command.includes("key list")) console.log('[{"name":"banned:old.example"}]');
 else if (command.includes("bulk put")) console.log("bulk put " + readFileSync(args[3], "utf8"));
+${seedUpdate}
 else if (args.includes("--json")) console.log('[{"results":[{"slug":"hit","url":"https://www.new.example/x"}]}]');
 else console.log(command);`,
 		(run, directory) => {
@@ -268,7 +274,7 @@ else console.log(command);`,
 				{ key: "banned:new.example", value: "urlhaus" }
 			]);
 			assert.match(confirmed.stderr, /sites\.google\.com, github\.io/);
-			assert.match(confirmed.stdout, /UPDATE links .*slug = 'hit'/);
+			assert.match(confirmed.stdout, /marked 1 existing link/);
 		}
 	);
 });
@@ -278,6 +284,7 @@ else console.log(command);`,
 test("seed-feed.mjs re-run sweeps domains whose keys already exist", () => {
 	withStub(
 		`if (command.includes("key list")) console.log('[{"name":"banned:new.example"}]');
+${seedUpdate}
 else if (args.includes("--json")) console.log('[{"results":[{"slug":"hit","url":"https://new.example/x"}]}]');
 else console.log(command);`,
 		(run, directory) => {
@@ -286,7 +293,7 @@ else console.log(command);`,
 			const rerun = run("seed-feed.mjs", ["urlhaus", "--file", feed, "--yes"]);
 			assert.equal(rerun.status, 0, rerun.stderr);
 			assert.doesNotMatch(rerun.stdout, /bulk put/);
-			assert.match(rerun.stdout, /UPDATE links .*slug = 'hit'/);
+			assert.match(rerun.stdout, /marked 1 existing link/);
 		}
 	);
 });
@@ -298,27 +305,37 @@ const domainRows = [
 	{ slug: "mention", url: "https://safe.example/?next=evil.example" }
 ];
 
-test("banned.mjs hands existing links on the domain to the reconciler", () => {
-	const result = runWithStub("banned.mjs", ["ban", "evil.example"], domainRows);
-	assert.equal(result.status, 0);
-	const update = result.stdout.split("\n").find((line) => line.includes("UPDATE links"));
-	// Each slug is matched with the URL that was read, so a reused slug is spared.
-	assert.match(
-		update ?? "",
-		/\(slug = 'apex' AND url = 'https:\/\/evil\.example\.\/a'\) OR \(slug = 'sub' AND url = 'https:\/\/www\.evil\.example\/b'\)\)/
+// Two URLs match at read time but only one still matches at write time.
+function runDomainSweep(script, args) {
+	const expected = domainRows.slice(0, 2)
+		.map(({ slug, url }) => `(slug = '${slug}' AND url = '${url}')`)
+		.join(" OR ");
+	return withStub(
+		`if (command.includes("UPDATE links")) {
+	if (!command.includes(${JSON.stringify(expected)}) || /lookalike|mention/.test(command)) process.exit(9);
+	console.log('[{"meta":{"changes":1}}]');
+} else if (command.includes("SELECT")) {
+	console.log(JSON.stringify([{ results: ${JSON.stringify(domainRows)} }]));
+} else console.log(command);`,
+		(run) => run(script, args)
 	);
-	assert.doesNotMatch(update ?? "", /lookalike|mention/);
+}
+
+test("banned.mjs reports only rows still matching the slug and URL", () => {
+	const result = runDomainSweep("banned.mjs", ["ban", "evil.example"]);
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /marked 1 existing link/);
 });
 
-test("purge-domain.mjs only reports without --yes", () => {
+test("purge-domain.mjs previews matches but reports actual changes when confirmed", () => {
 	const dryRun = runWithStub("purge-domain.mjs", ["evil.example"], domainRows);
 	assert.equal(dryRun.status, 0);
 	assert.match(dryRun.stdout, /Would delete apex/);
 	assert.doesNotMatch(dryRun.stdout, /UPDATE links|lookalike|mention/);
 
-	const confirmed = runWithStub("purge-domain.mjs", ["evil.example", "--yes"], domainRows);
-	assert.equal(confirmed.status, 0);
-	assert.match(confirmed.stdout, /UPDATE links .*slug = 'apex' .*slug = 'sub'/);
+	const confirmed = runDomainSweep("purge-domain.mjs", ["evil.example", "--yes"]);
+	assert.equal(confirmed.status, 0, confirmed.stderr);
+	assert.match(confirmed.stdout, /Marked 1 link/);
 });
 
 // --yes must not read the owner's links back (a large owner overflows the

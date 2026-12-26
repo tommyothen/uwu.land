@@ -1,4 +1,4 @@
-import { linkPagesOnDomains, markForDeletion, parseBannableDomain } from "./domain-sweep.mjs";
+import { linkPagesOnDomains, markDomainLinksForDeletion, parseBannableDomain } from "./domain-sweep.mjs";
 
 const args = process.argv.slice(2);
 const confirmed = args.includes("--yes");
@@ -14,17 +14,14 @@ if (domain === null) {
 	process.exit(1);
 }
 
-let found = 0;
-for (const rows of linkPagesOnDomains([domain])) {
-	for (const row of rows) {
-		console.log(`${confirmed ? "Deleting" : "Would delete"} ${row.slug} (${row.url})`);
+if (confirmed) {
+	const marked = markDomainLinksForDeletion([domain]);
+	console.log(`Marked ${marked} link(s) for deletion. The reconciler cron removes up to 100 every five minutes.`);
+} else {
+	let found = 0;
+	for (const rows of linkPagesOnDomains([domain])) {
+		for (const row of rows) console.log(`Would delete ${row.slug} (${row.url})`);
+		found += rows.length;
 	}
-	if (confirmed) markForDeletion(rows);
-	found += rows.length;
-}
-
-if (found === 0) {
-	console.log(`No links found for ${domain}.`);
-} else if (confirmed) {
-	console.log(`Marked ${found} link(s) for deletion; the reconciler cron removes up to 100 every five minutes.`);
+	if (found === 0) console.log(`No links found for ${domain}.`);
 }

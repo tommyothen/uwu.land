@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FEED_SOURCES } from "../src/ban-feeds.ts";
 import { BAN_WALK_LABELS } from "../src/banned.ts";
-import { linkPagesOnDomains, markForDeletion, parseBannableDomain, parseHostname } from "./domain-sweep.mjs";
+import { markDomainLinksForDeletion, parseBannableDomain, parseHostname } from "./domain-sweep.mjs";
 import { bannedKeyNames, captureWrangler, runWrangler } from "./wrangler.mjs";
 
 const [action, argument, ...rest] = process.argv.slice(2);
@@ -48,11 +48,7 @@ if (action === "list" && argument === undefined) {
 	// The key only blocks new links. Sweeping after it is written means nothing
 	// can be created behind the sweep, and the reconciler re-checks bans before
 	// publishing anything that was mid-create while it ran.
-	let marked = 0;
-	for (const rows of linkPagesOnDomains([domain])) {
-		markForDeletion(rows);
-		marked += rows.length;
-	}
+	const marked = markDomainLinksForDeletion([domain]);
 	console.log(`Banned ${domain}; marked ${marked} existing link(s) for deletion.`);
 } else {
 	// `ban` writes the normalised key, so that is the one that matters. The raw
