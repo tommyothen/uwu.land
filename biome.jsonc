@@ -10,10 +10,7 @@
 		"includes": [
 			"**",
 			"!**/dist",
-			"!**/.next",
-			"!**/.astro",
-			"!**/node_modules",
-			"!**/drizzle"
+			"!**/node_modules"
 		]
 	},
 	"formatter": {
