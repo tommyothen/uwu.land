@@ -31,10 +31,11 @@ export interface BillingRouteOptions {
 	launchOffer?: boolean;
 }
 
-export async function createBillingCheckout(
+async function requireBillingSession(
 	c: Context<{ Bindings: Env }>,
-	options: BillingRouteOptions = {}
-): Promise<Response> {
+	options: BillingRouteOptions,
+	operation: "checkout" | "portal"
+) {
 	const auth = await requireSession(
 		c,
 		options,
@@ -48,7 +49,7 @@ export async function createBillingCheckout(
 		c.env.ENFORCEMENT,
 		5,
 		60
-	).limit(`billing:checkout:user:${auth.userId}`);
+	).limit(`billing:${operation}:user:${auth.userId}`);
 	if (!rateLimit.allowed) {
 		return errorResponse(
 			429,
@@ -56,6 +57,17 @@ export async function createBillingCheckout(
 			"Rate limit exceeded.",
 			rateLimit.retryAfterSeconds
 		);
+	}
+	return auth;
+}
+
+export async function createBillingCheckout(
+	c: Context<{ Bindings: Env }>,
+	options: BillingRouteOptions = {}
+): Promise<Response> {
+	const auth = await requireBillingSession(c, options, "checkout");
+	if (auth instanceof Response) {
+		return auth;
 	}
 
 	// A session resolved just before account deletion committed must not be
@@ -139,22 +151,22 @@ export async function createBillingCheckout(
 		return stripeUnavailable();
 	}
 
+	const commonFields = {
+		customer: customerId,
+		"line_items[0][quantity]": "1",
+		client_reference_id: auth.userId,
+		// New customers have no address. Automatic tax requires Checkout
+		// to save the address it collects on the existing customer.
+		"automatic_tax[enabled]": "true",
+		"customer_update[address]": "auto"
+	};
 	let params: URLSearchParams;
 	if (parsed.data.cadence === "monthly") {
 		params = new URLSearchParams({
 			mode: "subscription",
-			customer: customerId,
+			...commonFields,
 			"line_items[0][price]": monthlyPriceId,
-			"line_items[0][quantity]": "1",
-			client_reference_id: auth.userId,
 			"subscription_data[metadata][userId]": auth.userId,
-			"automatic_tax[enabled]": "true",
-			// Required alongside automatic_tax whenever a saved Customer is
-			// passed: Stripe rejects the session with
-			// customer_tax_location_invalid unless the Customer already has an
-			// address or Checkout is allowed to save the one it collects. Our
-			// Customers are created bare, so this is not optional.
-			"customer_update[address]": "auto",
 			success_url: `${ACCOUNT_URL}?upgraded=1`,
 			cancel_url: ACCOUNT_URL
 		});
@@ -172,22 +184,13 @@ export async function createBillingCheckout(
 		const priceId = launchOffer ? lifetimeLaunchPriceId : lifetimePriceId;
 		params = new URLSearchParams({
 			mode: "payment",
-			customer: customerId,
+			...commonFields,
 			"line_items[0][price]": priceId,
-			"line_items[0][quantity]": "1",
-			client_reference_id: auth.userId,
 			// The completed-session webhook has no line items; the price
 			// travels in metadata so the webhook can validate and record it.
 			"metadata[userId]": auth.userId,
 			"metadata[priceId]": priceId,
 			"payment_intent_data[metadata][userId]": auth.userId,
-			"automatic_tax[enabled]": "true",
-			// Required alongside automatic_tax whenever a saved Customer is
-			// passed: Stripe rejects the session with
-			// customer_tax_location_invalid unless the Customer already has an
-			// address or Checkout is allowed to save the one it collects. Our
-			// Customers are created bare, so this is not optional.
-			"customer_update[address]": "auto",
 			// The lifetime branch never attaches a discount of its own — the
 			// launch offer is a separate Price — so it is free to accept
 			// promotion codes for one-off promos and giveaways. Restrict each
@@ -215,27 +218,9 @@ export async function createBillingPortal(
 	c: Context<{ Bindings: Env }>,
 	options: BillingRouteOptions = {}
 ): Promise<Response> {
-	const auth = await requireSession(
-		c,
-		options,
-		"API keys cannot manage billing."
-	);
+	const auth = await requireBillingSession(c, options, "portal");
 	if (auth instanceof Response) {
 		return auth;
-	}
-
-	const rateLimit = await new DurableObjectFixedWindow(
-		c.env.ENFORCEMENT,
-		5,
-		60
-	).limit(`billing:portal:user:${auth.userId}`);
-	if (!rateLimit.allowed) {
-		return errorResponse(
-			429,
-			"rate_limited",
-			"Rate limit exceeded.",
-			rateLimit.retryAfterSeconds
-		);
 	}
 
 	const customer = await c.env.DB.prepare(
@@ -283,12 +268,14 @@ export async function findOrCreateCustomer(
 		return existing.customer_id;
 	}
 
-	const customerId = await createStripeCustomer(
+	const customer = await postStripeForm(
 		stripeFetch,
+		`${STRIPE_API}/customers`,
 		secret,
-		userId
+		new URLSearchParams({ "metadata[userId]": userId })
 	);
-	if (customerId === null) {
+	const customerId = customer?.id;
+	if (typeof customerId !== "string" || customerId.length === 0) {
 		return null;
 	}
 	// The deleted_users guard is folded into the insert so it is atomic
@@ -312,50 +299,32 @@ export async function findOrCreateCustomer(
 	return stored?.customer_id ?? null;
 }
 
-async function createStripeCustomer(
-	stripeFetch: typeof fetch,
-	secret: string,
-	userId: string
-): Promise<string | null> {
-	const url = `${STRIPE_API}/customers`;
-	let response: Response;
-	try {
-		response = await stripeFetch(url, {
-			method: "POST",
-			headers: stripeHeaders(secret),
-			body: new URLSearchParams({ "metadata[userId]": userId })
-		});
-	} catch {
-		return null;
-	}
-	if (!response.ok) {
-		await logStripeFailure(url, response);
-		return null;
-	}
-
-	try {
-		const payload: unknown = await response.json();
-		return isRecord(payload) &&
-			typeof payload.id === "string" &&
-			payload.id.length > 0
-			? payload.id
-			: null;
-	} catch {
-		return null;
-	}
-}
-
 async function createStripeSession(
 	stripeFetch: typeof fetch,
 	url: string,
 	secret: string,
 	body: URLSearchParams
 ): Promise<string | null> {
+	const session = await postStripeForm(stripeFetch, url, secret, body);
+	return typeof session?.url === "string" && session.url.length > 0
+		? session.url
+		: null;
+}
+
+async function postStripeForm(
+	stripeFetch: typeof fetch,
+	url: string,
+	secret: string,
+	body: URLSearchParams
+): Promise<Record<string, unknown> | null> {
 	let response: Response;
 	try {
 		response = await stripeFetch(url, {
 			method: "POST",
-			headers: stripeHeaders(secret),
+			headers: {
+				authorization: `Bearer ${secret}`,
+				"content-type": "application/x-www-form-urlencoded"
+			},
 			body
 		});
 	} catch {
@@ -368,21 +337,10 @@ async function createStripeSession(
 
 	try {
 		const payload: unknown = await response.json();
-		return isRecord(payload) &&
-			typeof payload.url === "string" &&
-			payload.url.length > 0
-			? payload.url
-			: null;
+		return isRecord(payload) ? payload : null;
 	} catch {
 		return null;
 	}
-}
-
-function stripeHeaders(secret: string): HeadersInit {
-	return {
-		authorization: `Bearer ${secret}`,
-		"content-type": "application/x-www-form-urlencoded"
-	};
 }
 
 async function logStripeFailure(url: string, response: Response): Promise<void> {
