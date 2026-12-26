@@ -33,11 +33,14 @@ export async function redirectSlug(c: Context<{ Bindings: Env }>): Promise<Respo
  * total or run up Durable Object writes. All of it runs after the response.
  */
 async function recordClick(env: Env, request: Request, slug: string): Promise<void> {
-	// writeDataPoint is synchronous and must not sit behind the awaits below.
-	env.CLICK_EVENTS.writeDataPoint({
-		blobs: [slug, countryFor(request), refererHostFor(request)],
-		indexes: [slug]
-	});
+	try {
+		env.CLICK_EVENTS.writeDataPoint({
+			blobs: [slug, countryFor(request), refererHostFor(request)],
+			indexes: [slug]
+		});
+	} catch {
+		console.warn("Failed to record redirect analytics");
+	}
 	const { success } = await env.CLICK_LIMITER.limit({ key: `${ipKey(request)}:${slug}` });
 	if (success) {
 		await env.CLICK_COUNTER.getByName(slug).increment(slug);
