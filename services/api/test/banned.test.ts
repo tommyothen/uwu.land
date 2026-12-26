@@ -16,6 +16,14 @@ describe("isBannedHostname", () => {
 		expect(await isBannedHostname(env.UWU, "EXAMPLE.COM")).toBe(true);
 	});
 
+	it("picks up an empty ban added between creation and publication", async () => {
+		const host = "www.Example.COM";
+		expect(await isBannedHostname(env.UWU, host)).toBe(false);
+		await env.UWU.put("banned:example.com", "");
+		expect(await isBannedHostname(env.UWU, host)).toBe(true);
+		expect(await isBannedHostname(env.UWU, "example.com")).toBe(true);
+	});
+
 	it("leaves unrelated hosts alone", async () => {
 		await env.UWU.put("banned:example.com", "1");
 
