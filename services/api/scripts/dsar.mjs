@@ -212,7 +212,10 @@ async function buildBilling(userId) {
 		`SELECT customer_id, created_at FROM stripe_customers WHERE user_id = '${userId}'`
 	);
 	const subscriptions = d1Rows(
-		`SELECT id, price_id, status FROM stripe_subscriptions WHERE user_id = '${userId}'`
+		`SELECT s.id, s.price_id, s.status, EXISTS (
+			SELECT 1 FROM stripe_webhook_events e WHERE e.id GLOB 'renewal:*'
+			AND substr(e.id, -length(s.id) - 1) = ':' || s.id
+		) AS renewal_retry_pending FROM stripe_subscriptions s WHERE s.user_id = '${userId}'`
 	);
 	const lifetimePurchases = fetchLifetimePurchases(userId);
 	const billing = {

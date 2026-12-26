@@ -178,7 +178,11 @@ describe("Clerk user webhook", () => {
 			.run();
 		await db
 			.insert(stripeWebhookEvents)
-			.values({ id: "evt_deleted_subscription", eventTimestamp: 100 })
+			.values([
+				{ id: "evt_deleted_subscription", eventTimestamp: 100 },
+				{ id: "renewal:evt_deleted_subscription:sub_user_deleted", eventTimestamp: 100 },
+				{ id: "renewal:evt_other:sub_other", eventTimestamp: 101 }
+			])
 			.run();
 		await db
 			.insert(stripeCustomers)
@@ -228,6 +232,10 @@ describe("Clerk user webhook", () => {
 		expect(await db.select().from(apiKeys).all()).toEqual([]);
 		expect(await db.select().from(stripeCustomers).all()).toEqual([]);
 		expect(await db.select().from(stripeSubscriptions).all()).toEqual([]);
+		const receipts = await db.select({ id: stripeWebhookEvents.id }).from(stripeWebhookEvents);
+		expect(receipts.map(({ id }) => id).sort()).toEqual([
+			"evt_deleted_subscription", "renewal:evt_other:sub_other"
+		]);
 		expect(
 			await db.select().from(stripeLifetimePurchases).all()
 		).toEqual([]);

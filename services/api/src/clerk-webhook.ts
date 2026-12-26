@@ -312,6 +312,14 @@ async function applyUserDeletedEvent(
 			)
 			.bind(await deletedOwnerHash(event.userId), event.userId),
 		db.prepare("DELETE FROM api_keys WHERE user_id = ?").bind(event.userId),
+		// Failed renewal cancellations retain the subscription id until retry.
+		db.prepare(
+			`DELETE FROM stripe_webhook_events
+			 WHERE id GLOB 'renewal:*' AND EXISTS (
+				SELECT 1 FROM stripe_subscriptions s WHERE s.user_id = ?
+				AND substr(stripe_webhook_events.id, -length(s.id) - 1) = ':' || s.id
+			 )`
+		).bind(event.userId),
 		db
 			.prepare("DELETE FROM stripe_subscriptions WHERE user_id = ?")
 			.bind(event.userId),

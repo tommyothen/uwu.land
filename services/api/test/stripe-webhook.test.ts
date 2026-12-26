@@ -1508,6 +1508,7 @@ describe("Stripe lifetime checkout webhook", () => {
 		});
 		expect((await sendInjectedWebhook(late, { stripeFetch })).status).toBe(500);
 		expect(await findSubscription("sub_user_test")).toMatchObject({ eventId: late.id });
+		expect(await findWebhookEvent(`renewal:${late.id}:sub_user_test`)).toBeDefined();
 		expect((await sendInjectedWebhook(late, { stripeFetch })).status).toBe(200);
 		const echo = payload("customer.subscription.updated", "active", {
 			eventTimestamp: 101, priceId: env.STRIPE_PRICE_ID_YEARLY
