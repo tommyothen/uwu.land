@@ -660,6 +660,7 @@ describe("anonymous link creation", () => {
 		expect(statements).toHaveLength(1);
 		expect(response.status).toBe(503);
 		expect(body.code).toBe("publication_pending");
+		expect(body).toMatchObject({ message: expect.stringContaining("daily limit") });
 	});
 
 	it("does not return a short URL when deletion wins before publication", async () => {
@@ -1086,6 +1087,27 @@ describe("anonymous link creation", () => {
 		expect((await first.json<{ slug: string }>()).slug).not.toBe(
 			(await second.json<{ slug: string }>()).slug
 		);
+	});
+
+	it("points the owner at the reserved slug when publication fails", async () => {
+		const secret = await seedApiKey();
+		const create = createWorker({ generateId: () => "reserved1" }).fetch as TestFetch;
+		await env.DB.prepare(`CREATE TRIGGER fail_activation BEFORE UPDATE OF lifecycle_state ON links
+			WHEN NEW.lifecycle_state = 'active' BEGIN SELECT RAISE(ABORT, 'activation failed'); END`).run();
+		try {
+			const response = await create(
+				createAuthedRequest({ url: "https://example.com/reserved" }, secret),
+				env,
+				createExecutionContext()
+			);
+			expect(response.status).toBe(503);
+			await expect(response.json()).resolves.toMatchObject({
+				code: "publication_pending",
+				message: expect.stringContaining("GET /api/v1/links/reserved1")
+			});
+		} finally {
+			await env.DB.prepare("DROP TRIGGER fail_activation").run();
+		}
 	});
 
 	it("still mints a fresh link for an authenticated create", async () => {
