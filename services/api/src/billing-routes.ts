@@ -16,6 +16,7 @@ import { isDeletedUser } from "./deletion";
 import { errorResponse } from "./errors";
 import { DurableObjectFixedWindow } from "./rate-limit";
 import { isRecord, readJson, requireSession } from "./request-utils";
+import { readStripeError } from "./stripe-error";
 import type { Env } from "./worker";
 
 const ACCOUNT_URL = "https://app.uwu.land/dashboard/account";
@@ -383,23 +384,7 @@ function stripeHeaders(secret: string): HeadersInit {
 }
 
 async function logStripeFailure(url: string, response: Response): Promise<void> {
-	let type: string | undefined;
-	let code: string | undefined;
-	try {
-		const payload: unknown = await response.json();
-		if (isRecord(payload) && isRecord(payload.error)) {
-			type =
-				typeof payload.error.type === "string"
-					? payload.error.type
-					: undefined;
-			code =
-				typeof payload.error.code === "string"
-					? payload.error.code
-					: undefined;
-		}
-	} catch {
-		// The status and endpoint are still useful when Stripe sends non-JSON.
-	}
+	const { type, code } = await readStripeError(response);
 	console.error("Stripe request failed.", {
 		endpoint: new URL(url).pathname,
 		status: response.status,

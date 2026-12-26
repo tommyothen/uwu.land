@@ -534,7 +534,9 @@ describe("Stripe billing routes", () => {
 		}
 	});
 
-	it("maps Stripe failures to a 502 without leaking the upstream body", async () => {
+	it("maps Stripe failures to a 502 without leaking the upstream body", async ({ onTestFinished }) => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		onTestFinished(() => log.mockRestore());
 		const stripeFetch = vi.fn<typeof fetch>(async () =>
 			Response.json(
 				{
@@ -552,11 +554,19 @@ describe("Stripe billing routes", () => {
 			billingRequest("/checkout", jwt, { cadence: "monthly" }),
 			stripeFetch
 		);
-		const body = await response.json<{ code: string; message: string }>();
 
 		expect(response.status).toBe(502);
-		expect(body.code).toBe("billing_unavailable");
-		expect(body.message).not.toContain("Stripe account detail");
+		await expect(response.json()).resolves.toEqual({
+			status: 502,
+			code: "billing_unavailable",
+			message: "Billing is temporarily unavailable."
+		});
+		expect(log.mock.calls).toEqual([["Stripe request failed.", {
+			endpoint: "/v1/customers",
+			status: 500,
+			type: "api_error",
+			code: "sensitive_internal_code"
+		}]]);
 	});
 });
 

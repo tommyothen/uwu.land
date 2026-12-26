@@ -1,4 +1,5 @@
 import { isRecord } from "./request-utils";
+import { readStripeError } from "./stripe-error";
 
 // GETs a Stripe resource. "missing" is a 404, "failed" means Stripe could not
 // be asked or answered with something other than a JSON object.
@@ -105,23 +106,7 @@ export async function refundStripePaymentIntent(
 		return "ok";
 	}
 
-	let type: string | undefined;
-	let code: string | undefined;
-	try {
-		const payload: unknown = await response.json();
-		if (isRecord(payload) && isRecord(payload.error)) {
-			type =
-				typeof payload.error.type === "string"
-					? payload.error.type
-					: undefined;
-			code =
-				typeof payload.error.code === "string"
-					? payload.error.code
-					: undefined;
-		}
-	} catch {
-		// Status alone still identifies the failed refund.
-	}
+	const { type, code } = await readStripeError(response);
 	if (code === "charge_already_refunded" || code === "resource_missing") {
 		return "ok";
 	}
