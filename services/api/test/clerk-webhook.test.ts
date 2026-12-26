@@ -20,6 +20,7 @@ import {
 } from "../src/clerk-webhook";
 import { emailIdentityHash } from "../src/identity";
 import { hashKey } from "../src/keys";
+import { CREATE_WINDOW_SECONDS } from "../src/rate-limit";
 import type { Env } from "../src/worker";
 import { createApp } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
@@ -215,7 +216,7 @@ describe("Clerk user webhook", () => {
 		);
 		await env.ENFORCEMENT.getByName(
 			`identity:${emailHash}`
-		).limitFixedWindow(1, 60);
+		).limitFixedWindow(1, CREATE_WINDOW_SECONDS, Date.now() - 1000);
 		const payload = userDeletedPayload("user_deleted");
 		const stripeFetch = vi.fn<typeof fetch>(async () =>
 			Response.json({ status: "canceled" })
@@ -444,13 +445,16 @@ describe("Clerk user webhook", () => {
 		const emailHash = await emailIdentityHash("retry@example.com");
 		await drizzle(env.DB).insert(users).values({ id: userId, emailHash }).run();
 		const identity = env.ENFORCEMENT.getByName(`identity:${emailHash}`);
-		await identity.limitFixedWindow(1, 60);
+		await identity.limitFixedWindow(1, CREATE_WINDOW_SECONDS, Date.now() - 1000);
 		const payload = userDeletedPayload(userId);
 		const id = "msg_retry_cleanup";
 		const broken = new Proxy(env.ENFORCEMENT, {
 			get(target, property) {
 				if (property === "getByName") {
-					return () => { throw new Error("limiter unavailable"); };
+					return (key: string) => {
+						if (key.startsWith("user:")) throw new Error("limiter unavailable");
+						return target.getByName(key);
+					};
 				}
 				return Reflect.get(target, property, target);
 			}
@@ -458,11 +462,11 @@ describe("Clerk user webhook", () => {
 		const failed = await sendWebhook(payload, { id, envOverride: { ENFORCEMENT: broken } });
 		expect(failed.status).toBe(500);
 		expect(await findUser(userId)).toBeUndefined();
-		expect(await identity.fixedWindowUsage()).not.toBeNull();
-
-		expect((await sendWebhook(payload, { id })).status).toBe(200);
 		expect(await identity.fixedWindowUsage()).toBeNull();
-		await identity.limitFixedWindow(1, 60);
+
+		await identity.limitFixedWindow(1, CREATE_WINDOW_SECONDS);
+		expect((await sendWebhook(payload, { id })).status).toBe(200);
+		expect((await identity.limitFixedWindow(1, CREATE_WINDOW_SECONDS)).allowed).toBe(false);
 		expect((await sendWebhook(payload, { id })).status).toBe(200);
 		expect(await identity.fixedWindowUsage()).not.toBeNull();
 	});

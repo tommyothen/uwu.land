@@ -148,7 +148,13 @@ export class Enforcement extends DurableObject<Cloudflare.Env> {
 			: false;
 	}
 
-	async clearStoredState(): Promise<void> {
+	async clearStoredState(resetBefore?: number): Promise<void> {
+		if (resetBefore !== undefined && this.hasSchema()) {
+			const window = this.fixedWindow(Date.now());
+			if (window !== null && window.resetAt >= resetBefore) {
+				return;
+			}
+		}
 		await this.ctx.storage.deleteAll();
 		this.schemaReady = false;
 		this.#scheduledAlarm = null;
