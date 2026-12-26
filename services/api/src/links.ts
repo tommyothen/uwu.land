@@ -26,6 +26,7 @@ import {
 	ENTITLING_STATUS_SQL
 } from "./billing-shared";
 import { errorResponse } from "./errors";
+import { insertLink } from "./insert-link";
 import { hashKey } from "./keys";
 import { reconcileLink } from "./link-reconciliation";
 import { canonicalHostname, normalizeUrl } from "./normalize";
@@ -524,33 +525,6 @@ function scopeKey(c: Context<{ Bindings: Env }>, auth: AuthPrincipal): string {
 	return `user:${auth.userId}`;
 }
 
-/**
- * Caps fresh anonymous links per registrable domain, so a spam run cannot
- * rotate subdomains of one throwaway domain past the per-IP limit. Private
- * suffixes count as registrable, so one github.io site does not use up every
- * other's allowance. IP literals and bare hosts key on themselves. Dedupe hits
- * hand back an existing link, so only fresh creates count.
- */
-async function limitAnonymousDomain(
-	env: Env,
-	hostname: string
-): ReturnType<DurableObjectFixedWindow["limit"]> {
-	const domain = getDomain(hostname, { allowPrivateDomains: true }) ?? hostname;
-	return new DurableObjectFixedWindow(
-		env.ENFORCEMENT,
-		ANON_DOMAIN_CREATES_PER_DAY,
-		CREATE_WINDOW_SECONDS
-	).limit(`anon-domain:${domain}`);
-}
-
-/**
- * Anonymous creates share one link per destination, and links_url_hash_unique
- * is what actually enforces that — the dedupe read cannot, because a concurrent
- * create can insert between the read and this one. That loser, and a create
- * that draws a slug already reserved by a row KV has not published yet, both
- * arrive as unique violations. Both are recoverable, so re-read the dedupe
- * answer and hand back the winning slug instead of a 500.
- */
 async function anonymousLink(
 	env: Env,
 	destination: URL,
@@ -564,39 +538,29 @@ async function anonymousLink(
 		if (deduped !== null) {
 			return deduped;
 		}
-		if (attempt === 0) {
-			const domainLimit = await limitAnonymousDomain(env, destination.hostname);
-			if (!domainLimit.allowed) {
+		const slug = await generateSlug(env.UWU, generateId);
+		// Private suffixes keep separate tenants on their own allowances.
+		const domain = getDomain(destination.hostname, { allowPrivateDomains: true })
+			?? destination.hostname;
+		const result = await env.ENFORCEMENT.getByName(`anon-domain:${domain}`)
+			.reserveAnonymousLink(
+				{ slug, url: destination.toString(), urlHash },
+				ANON_DOMAIN_CREATES_PER_DAY,
+				CREATE_WINDOW_SECONDS
+			);
+		if (result !== "inserted") {
+			// Another request may have taken the final slot for this very URL.
+			const winner = await dedupeAnonymousLink(env, urlHash, normalized);
+			if (winner !== null) {
+				return winner;
+			}
+			if (result !== "conflict") {
 				return errorResponse(
 					429,
 					"domain_rate_limited",
 					"Too many anonymous links to this domain today.",
-					domainLimit.retryAfterSeconds
+					result.retryAfterSeconds
 				);
-			}
-		}
-
-		const slug = await generateSlug(env.UWU, generateId);
-		try {
-			await drizzle(env.DB)
-				.insert(linksTable)
-				.values({
-					slug,
-					url: destination.toString(),
-					ownerId: null,
-					externalRef: null,
-					source: "web-anon",
-					lifecycleState: "pending_publish",
-					urlHash
-				})
-				.run();
-		} catch (error) {
-			if (!isUniqueViolation(error)) {
-				throw error;
-			}
-			const winner = await dedupeAnonymousLink(env, urlHash, normalized);
-			if (winner !== null) {
-				return winner;
 			}
 			// The hash belongs to a link awaiting deletion, so no retry can claim
 			// it; scheduled reconciliation frees it shortly.
@@ -668,20 +632,6 @@ async function urlHashReserved(
 	return row !== undefined;
 }
 
-/** D1 nests the constraint failure under Drizzle's own query error. */
-function isUniqueViolation(error: unknown): boolean {
-	for (
-		let current: unknown = error;
-		current instanceof Error;
-		current = current.cause
-	) {
-		if (current.message.includes("UNIQUE constraint failed")) {
-			return true;
-		}
-	}
-	return false;
-}
-
 function customSlugError(slug: string): Response | null {
 	if (isReservedSlug(slug)) {
 		return errorResponse(400, "slug_reserved", "Slug is reserved.");
@@ -690,25 +640,6 @@ function customSlugError(slug: string): Response | null {
 		return errorResponse(400, "invalid_body", "Invalid slug.");
 	}
 	return null;
-}
-
-/**
- * Inserts an owned link and reports whether the slug was free. The insert is
- * the check: the primary key rejects a slug any row holds, and the
- * links_reject_tombstoned_slug trigger (migration 0010) rejects a deleted one
- * with the same unique violation. Anything else (a D1 outage, say) is ours and
- * must not read as a taken slug, so it throws.
- */
-async function insertOwnedLink(env: Env, link: NewLink): Promise<boolean> {
-	try {
-		await drizzle(env.DB).insert(linksTable).values(link).run();
-		return true;
-	} catch (error) {
-		if (!isUniqueViolation(error)) {
-			throw error;
-		}
-		return false;
-	}
 }
 
 /** Returns null when the slug is taken. The KV read covers slugs from before D1. */
@@ -720,7 +651,7 @@ async function insertWithCustomSlug(
 	if ((await env.UWU.get(slug)) !== null) {
 		return null;
 	}
-	return (await insertOwnedLink(env, { ...link, slug })) ? slug : null;
+	return (await insertLink(env.DB, { ...link, slug })) ? slug : null;
 }
 
 async function insertWithRandomSlug(
@@ -730,7 +661,7 @@ async function insertWithRandomSlug(
 ): Promise<string> {
 	for (let attempt = 0; attempt < RANDOM_SLUG_ATTEMPTS; attempt++) {
 		const slug = await generateSlug(env.UWU, generateId);
-		if (await insertOwnedLink(env, { ...link, slug })) {
+		if (await insertLink(env.DB, { ...link, slug })) {
 			return slug;
 		}
 	}

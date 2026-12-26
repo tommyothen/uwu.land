@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
+import { insertLink } from "./insert-link";
 import { reconcileLinkState } from "./link-reconciliation";
 import type { FixedWindowUsage, RateLimitResult } from "./rate-limit";
 
@@ -20,6 +21,37 @@ export class Enforcement extends DurableObject<Cloudflare.Env> {
 		// One failed operation must not prevent the next request or cron retry.
 		this.#linkQueue = operation.catch(() => {});
 		await operation;
+	}
+
+	#domainQueue: Promise<unknown> = Promise.resolve();
+
+	/** Serialise reservations on anon-domain:<domain> so contenders see the winning D1 row. */
+	async reserveAnonymousLink(
+		link: { slug: string; url: string; urlHash: string },
+		maxRequests: number,
+		windowSeconds: number
+	) {
+		const operation = this.#domainQueue.then(async () => {
+			const now = Date.now();
+			const limit = await this.limitFixedWindow(maxRequests, windowSeconds, now);
+			if (!limit.allowed) return limit;
+
+			const inserted = await insertLink(this.env.DB, {
+				...link,
+				source: "web-anon",
+				lifecycleState: "pending_publish"
+			});
+			if (inserted) return "inserted" as const;
+
+			// A duplicate URL or slug collision did not create a link. The alarm
+			// may have cleared the expired window while the insert was running.
+			if (this.hasSchema()) {
+				this.ctx.storage.sql.exec("UPDATE fixed_window SET count = count - 1 WHERE id = 1");
+			}
+			return "conflict" as const;
+		});
+		this.#domainQueue = operation.catch(() => {});
+		return operation;
 	}
 
 	// The alarm target already written to durable storage, so a fixed window's

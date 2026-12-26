@@ -674,9 +674,15 @@ describe("anonymous link creation", () => {
 
 		expect(response.status).toBe(201);
 		expect(body.slug).toBe("fresh");
+		const usage = await env.ENFORCEMENT.getByName("anon-domain:example.com").fixedWindowUsage();
+		expect(usage?.count).toBe(1);
 	});
 
-	it("returns one shared slug for simultaneous creates of the same URL", async () => {
+	it.each([0, 9])("shares one slug and domain charge with %i slots already used", async (used) => {
+		const domain = env.ENFORCEMENT.getByName("anon-domain:example.com");
+		for (let i = 0; i < used; i++) {
+			await domain.limitFixedWindow(10, 86_400);
+		}
 		const responses = await Promise.all([
 			workerFetch(
 				createRequest({ url: "https://example.com/simultaneous" }, "203.0.113.88"),
@@ -695,6 +701,7 @@ describe("anonymous link creation", () => {
 
 		expect(responses.map(({ status }) => status)).toEqual([201, 201]);
 		expect(bodies[0]?.slug).toBe(bodies[1]?.slug);
+		expect((await domain.fixedWindowUsage())?.count).toBe(used + 1);
 	});
 
 	it("rejects URLs longer than 2048 characters", async () => {
