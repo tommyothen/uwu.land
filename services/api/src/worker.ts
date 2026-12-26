@@ -129,9 +129,10 @@ export function createWorker(options: WorkerOptions = {}): ExportedHandler<Env> 
 	return {
 		fetch: (request, env, ctx) => app.fetch(request, env, ctx),
 		scheduled: (event, env, ctx) => {
-			ctx.waitUntil(reconcilePendingLinks(env));
-			ctx.waitUntil(drainLegacyClickCounters(env));
-			if (event.cron === "0 6 * * *") {
+			if (event.cron === "*/5 * * * *") {
+				ctx.waitUntil(reconcilePendingLinks(env));
+				ctx.waitUntil(drainLegacyClickCounters(env));
+			} else if (event.cron === "0 6 * * *") {
 				ctx.waitUntil(syncBannedDomains(env));
 				ctx.waitUntil(purgeExpiredAccountTombstones(env.DB));
 				ctx.waitUntil(purgeExpiredWebhookEvents(env.DB));
