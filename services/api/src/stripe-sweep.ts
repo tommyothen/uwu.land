@@ -8,6 +8,7 @@ const PAGE_SIZE = 100;
 // Safety cap so a runaway subscription count cannot pin the scheduled
 // handler; at 100 per page this covers 5,000 live subscriptions per sweep.
 const MAX_PAGES = 50;
+const CURSOR_KEY = "stripe:subscription-sweep:starting-after";
 // Statuses that can never bill again. The default subscriptions list already
 // excludes canceled, but incomplete_expired can still appear and cancelling
 // it is a Stripe error, so both are filtered here.
@@ -39,7 +40,7 @@ interface SweepCandidate {
 // table and is read-after-write consistent, unlike the Search API. Re-running
 // is safe: cancelStripeSubscription treats already-canceled as "ok".
 export async function sweepDeletedUserSubscriptions(
-	env: Pick<Env, "DB" | "STRIPE_SECRET_KEY">,
+	env: Env,
 	stripeFetch: typeof fetch = fetch
 ): Promise<SubscriptionSweepResult> {
 	const result: SubscriptionSweepResult = {
@@ -56,12 +57,19 @@ export async function sweepDeletedUserSubscriptions(
 	}
 
 	let startingAfter: string | null = null;
+	const savedCursor = await env.UWU.get(CURSOR_KEY);
 	for (let page = 0; page < MAX_PAGES; page++) {
 		const listed = await listSubscriptionsPage(
 			stripeFetch,
 			secret,
-			startingAfter
+			startingAfter ?? savedCursor
 		);
+		if (listed === "invalid_cursor") {
+			if (savedCursor !== null) {
+				await env.UWU.delete(CURSOR_KEY);
+			}
+			return result;
+		}
 		if (listed === null) {
 			return result;
 		}
@@ -114,6 +122,9 @@ export async function sweepDeletedUserSubscriptions(
 		}
 
 		if (!listed.hasMore || lastId === null) {
+			if (savedCursor !== null) {
+				await env.UWU.delete(CURSOR_KEY);
+			}
 			if (result.orphaned > 0) {
 				console.log("subscription sweep cancelled orphans", result);
 			}
@@ -122,12 +133,11 @@ export async function sweepDeletedUserSubscriptions(
 		startingAfter = lastId;
 	}
 
-	// The next daily run resumes from the top, so truncation only delays
-	// orphans past the cap; log it loudly because it means the cap is stale.
-	console.error("subscription sweep stopped at the page cap", {
-		maxPages: MAX_PAGES,
-		...result
-	});
+	// Resume at the next page tomorrow. Only checkpoint completed chunks,
+	// so transient list failures replay at most one chunk.
+	if (startingAfter !== null) {
+		await env.UWU.put(CURSOR_KEY, startingAfter);
+	}
 	return result;
 }
 
@@ -140,7 +150,7 @@ async function listSubscriptionsPage(
 	stripeFetch: typeof fetch,
 	secret: string,
 	startingAfter: string | null
-): Promise<SubscriptionsPage | null> {
+): Promise<SubscriptionsPage | "invalid_cursor" | null> {
 	const cursor =
 		startingAfter === null
 			? ""
@@ -155,6 +165,9 @@ async function listSubscriptionsPage(
 			console.error("subscription sweep list failed", {
 				status: response.status
 			});
+			if (startingAfter !== null && response.status === 400) {
+				return "invalid_cursor";
+			}
 			return null;
 		}
 		payload = await response.json();
