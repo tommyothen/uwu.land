@@ -14,7 +14,7 @@ import {
 import type { CreateKeyResponse } from "@uwu/shared";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { assert, beforeEach, describe, expect, it } from "vitest";
+import { assert, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { hashKey } from "../src/keys";
 import type { Env } from "../src/worker";
 import { createWorker } from "../src/worker";
@@ -105,6 +105,12 @@ async function seedSubscription(priceId: string): Promise<void> {
 }
 
 describe("API key management", () => {
+	let session: Awaited<ReturnType<typeof sessionFetch>>;
+
+	beforeAll(async () => {
+		session = await sessionFetch();
+	});
+
 	beforeEach(async () => {
 		await resetD1(env.DB);
 		await clearKv(env.UWU);
@@ -133,7 +139,7 @@ describe("API key management", () => {
 	});
 
 	it("reports empty usage, active keys, and excludes revoked keys from /me", async () => {
-		const { fetch, jwt } = await sessionFetch();
+		const { fetch, jwt } = session;
 
 		const empty = await fetch(
 			request("/api/v1/me", jwt),
@@ -178,7 +184,7 @@ describe("API key management", () => {
 	});
 
 	it("reports link creations and a future daily-window reset from /me", async () => {
-		const { fetch, jwt } = await sessionFetch();
+		const { fetch, jwt } = session;
 
 		for (let index = 0; index < 3; index++) {
 			const created = await fetch(
@@ -213,7 +219,7 @@ describe("API key management", () => {
 		await db.insert(stripeCustomers)
 			.values({ userId: "user_session", customerId: "cus_history" })
 			.run();
-		const { fetch, jwt } = await sessionFetch();
+		const { fetch, jwt } = session;
 
 		const sessionResponse = await fetch(
 			request("/api/v1/me", jwt),
@@ -249,7 +255,7 @@ describe("API key management", () => {
 	}) => {
 		if (lifetime) await seedLifetimePurchase(env.STRIPE_PRICE_ID_LIFETIME);
 		if (subscription !== null) await seedSubscription(subscription);
-		const { fetch, jwt } = await sessionFetch();
+		const { fetch, jwt } = session;
 		const response = await fetch(
 			request("/api/v1/me", jwt),
 			env as Env,
@@ -261,7 +267,7 @@ describe("API key management", () => {
 	it("reports the plan for API-key principals too", async () => {
 		const secret = await seedApiKey();
 		await seedLifetimePurchase(env.STRIPE_PRICE_ID_LIFETIME, "user_key");
-		const { fetch } = await sessionFetch();
+		const { fetch } = session;
 
 		const response = await fetch(
 			request("/api/v1/me", secret),
@@ -272,7 +278,7 @@ describe("API key management", () => {
 	});
 
 	it("creates a key for a Clerk session and shows the secret only in the create response", async () => {
-		const { fetch, jwt } = await sessionFetch();
+		const { fetch, jwt } = session;
 
 		const response = await fetch(
 			request("/api/v1/keys", jwt, "POST", { name: "Default" }),
@@ -317,7 +323,7 @@ describe("API key management", () => {
 	});
 
 	it("stores seconds and lists new keys ahead of older millisecond rows", async () => {
-		const { fetch, jwt } = await sessionFetch();
+		const { fetch, jwt } = session;
 		const before = Math.floor(Date.now() / 1000);
 		const response = await fetch(
 			request("/api/v1/keys", jwt, "POST", { name: "New" }),
@@ -355,7 +361,7 @@ describe("API key management", () => {
 	});
 
 	it("atomically enforces the free tier non-revoked key limit", async () => {
-		const { fetch, jwt } = await sessionFetch();
+		const { fetch, jwt } = session;
 
 		const responses = await Promise.all(
 			["First", "Second", "Third"].map((name) =>
@@ -419,7 +425,7 @@ describe("API key management", () => {
 	});
 
 	it("leaves existing over-quota accounts unchanged", async () => {
-		const { fetch, jwt } = await sessionFetch();
+		const { fetch, jwt } = session;
 		const db = drizzle(env.DB);
 		await db.insert(users).values({ id: "user_session", tier: "free" }).run();
 		await db.insert(apiKeys).values([1, 2, 3].map((index) => ({
@@ -449,7 +455,7 @@ describe("API key management", () => {
 
 	it("forbids API-key callers from managing keys", async () => {
 		const secret = await seedApiKey();
-		const { fetch } = await sessionFetch();
+		const { fetch } = session;
 
 		const response = await fetch(
 			request("/api/v1/keys", secret, "POST", { name: "Nope" }),
@@ -482,7 +488,7 @@ describe("API key management", () => {
 	});
 
 	it("revokes keys and revoked keys immediately fail auth", async () => {
-		const { fetch, jwt } = await sessionFetch();
+		const { fetch, jwt } = session;
 		const create = await fetch(
 			request("/api/v1/keys", jwt, "POST", { name: "Revocable" }),
 			env as Env,

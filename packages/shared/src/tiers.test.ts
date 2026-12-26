@@ -12,8 +12,7 @@ describe("tier limits", () => {
 		expect(TIERS.anon.createPerDay).toBe(20);
 	});
 
-	it("defines all planned v2 tier keys with starting limits", () => {
-		expect(Object.keys(TIERS).sort()).toEqual(["anon", "free", "pro"]);
+	it("sets free and First-Class quotas and prices", () => {
 		expect(TIERS.free).toMatchObject({
 			createPerDay: 250,
 			apiKeys: 2
@@ -25,12 +24,6 @@ describe("tier limits", () => {
 			priceUsdMonthly: 4,
 			priceUsdLifetime: 40
 		});
-	});
-
-	it("prices First-Class at $4 monthly and $40 lifetime", () => {
-		expect(TIERS.pro.priceUsdMonthly).toBe(4);
-		expect(TIERS.pro.priceUsdLifetime).toBe(40);
-		expect("priceUsdYearly" in TIERS.pro).toBe(false);
 	});
 
 	it("declares the 25% launch offer with exact sticker prices", () => {

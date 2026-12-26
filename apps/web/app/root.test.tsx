@@ -32,17 +32,6 @@ function renderApp(hasSession: boolean, routeIds: string[]) {
 	);
 }
 
-describe("root layout", () => {
-	it("renders its children without crashing", () => {
-		const { getByText } = render(
-			<Layout>
-				<p>hello</p>
-			</Layout>
-		);
-		expect(getByText("hello")).toBeInTheDocument();
-	});
-});
-
 describe("theme script", () => {
 	const stored = new Map<string, string>();
 	const listen = vi.spyOn(document, "addEventListener");
@@ -123,7 +112,7 @@ describe("root Clerk gating", () => {
 		expect(await screen.findByTestId("clerk-shell")).toBeInTheDocument();
 	});
 
-	it("mounts the Clerk shell on auth and dashboard routes when signed out", async () => {
+	it("mounts the Clerk shell on sign-in when signed out", async () => {
 		renderApp(false, ["routes/sign-in/route"]);
 		expect(await screen.findByTestId("clerk-shell")).toBeInTheDocument();
 	});

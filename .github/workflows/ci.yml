@@ -19,7 +19,19 @@ permissions:
 
 jobs:
   checks:
+    name: ${{ matrix.job }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: checks
+          - job: web-and-scripts
+          # Split files across runners while keeping each Worker's storage isolated.
+          - job: api-tests-1
+            shard: 1/2
+          - job: api-tests-2
+            shard: 2/2
 
     steps:
       - name: Checkout
@@ -39,40 +51,19 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Lint
-        run: pnpm lint
+      - name: Lint, check types and build
+        if: matrix.job == 'checks'
+        run: |
+          pnpm lint
+          pnpm check-types
+          pnpm build
 
-      - name: Check types
-        run: pnpm check-types
-
-      - name: Build
-        run: pnpm build
-
-      - name: Test everything but the API
-        run: pnpm test --filter='!uwu-land-api'
-
-  # Over half the old job's time. Leave Vitest's isolation on: without it, tests
-  # fail on shared state.
-  api-tests:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 11.3.0
-
-      - name: Setup Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Test web, packages and maintenance scripts
+        if: matrix.job == 'web-and-scripts'
+        run: |
+          pnpm test --filter='!uwu-land-api'
+          pnpm --filter uwu-land-api test:scripts
 
       - name: Test the API
-        run: pnpm test --filter=uwu-land-api
+        if: matrix.shard
+        run: pnpm --filter uwu-land-api test:workers --shard=${{ matrix.shard }}

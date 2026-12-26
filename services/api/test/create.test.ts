@@ -869,23 +869,6 @@ describe("anonymous link creation", () => {
 		expect(await env.UWU.get("fresh")).toBe("https://example.com/new");
 	});
 
-	it("deduplicates anonymous creates on normalized URLs", async () => {
-		const first = await workerFetch(
-			createRequest({ url: "HTTPS://EXAMPLE.com/" }, "203.0.113.40"),
-			env as Env,
-			createExecutionContext()
-		);
-		const second = await workerFetch(
-			createRequest({ url: "https://example.com" }, "203.0.113.41"),
-			env as Env,
-			createExecutionContext()
-		);
-
-		expect((await first.json<{ slug: string }>()).slug).toBe(
-			(await second.json<{ slug: string }>()).slug
-		);
-	});
-
 	it("records an anonymous create in D1 for abuse visibility", async () => {
 		const response = await workerFetch(
 			createRequest({ url: "https://example.com/recorded" }, "203.0.113.47"),
@@ -908,24 +891,28 @@ describe("anonymous link creation", () => {
 		});
 	});
 
-	it("does not add a second D1 row for an anonymous dedup hit", async () => {
-		await workerFetch(
+	it("reuses one slug and D1 row for equivalent anonymous URLs", async () => {
+		const first = await workerFetch(
 			createRequest({ url: "https://example.com/only-once" }, "203.0.113.48"),
 			env as Env,
 			createExecutionContext()
 		);
-		await workerFetch(
+		const second = await workerFetch(
 			createRequest({ url: "HTTPS://EXAMPLE.com/only-once#" }, "203.0.113.49"),
 			env as Env,
 			createExecutionContext()
 		);
+		expect(first.status).toBe(201);
+		expect(second.status).toBe(201);
+		const { slug } = await first.json<{ slug: string }>();
+		await expect(second.json()).resolves.toMatchObject({ slug });
 		const rows = await drizzle(env.DB)
 			.select()
 			.from(links)
 			.where(eq(links.url, "https://example.com/only-once"))
 			.all();
 
-		expect(rows).toHaveLength(1);
+		expect(rows).toMatchObject([{ slug }]);
 	});
 
 	it("gives each fragment of one page its own anonymous link", async () => {

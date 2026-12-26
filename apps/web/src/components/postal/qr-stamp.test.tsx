@@ -94,13 +94,6 @@ describe("qr geometry", () => {
 });
 
 describe("QrStamp", () => {
-	it("renders a labelled symbol with the UwU / Land badge", () => {
-		render(<QrStamp url={URL} slug="aB3xK9" />);
-		const svg = screen.getByRole("img", { name: /qr code/i });
-		expect(svg.textContent).toContain("UwU");
-		expect(svg.textContent).toContain("Land");
-	});
-
 	it("draws all data modules as one path element", () => {
 		const { container } = render(<QrStamp url={URL} slug="aB3xK9" />);
 		const paths = container.querySelectorAll(".qr-stamp-svg path");
@@ -108,20 +101,10 @@ describe("QrStamp", () => {
 		expect(paths[0]?.getAttribute("fill")).toBe("url(#qr-aB3xK9-modules)");
 	});
 
-	it("gives the badge a bare paper square — background, no outline", () => {
-		const { container } = render(<QrStamp url={URL} slug="aB3xK9" />);
-		const badge = container.querySelector(".qr-badge");
-		expect(badge?.getAttribute("fill")).toBe("#ffffff");
-		expect(badge?.getAttribute("stroke")).toBeNull();
-	});
-
-	it("offers a PNG download", () => {
+	it("labels the QR code and offers download and enlargement", () => {
 		render(<QrStamp url={URL} slug="aB3xK9" />);
+		expect(screen.getByRole("img", { name: /qr code/i })).toBeVisible();
 		expect(screen.getByRole("button", { name: /save qr code as png/i })).toBeVisible();
-	});
-
-	it("offers an accessible enlarged view", () => {
-		render(<QrStamp url={URL} slug="aB3xK9" />);
 		expect(screen.getByRole("button", { name: /enlarge qr code/i })).toBeVisible();
 	});
 

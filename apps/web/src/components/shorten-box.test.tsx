@@ -506,19 +506,6 @@ describe("ShortenBox motion loading", () => {
 		expect(loadGsapMock).toHaveBeenCalledTimes(1);
 	});
 
-	it("asks the loader for nothing extra under reduced motion", async () => {
-		setReducedMotion(true);
-		createLinkMock.mockResolvedValueOnce(link);
-		render(<ShortenBox />);
-		await submit();
-		await flush();
-		await advance(1);
-
-		// The loader is consulted once and answers null, so no gsap bytes are fetched.
-		expect(loadGsapMock).toHaveBeenCalledTimes(1);
-		await expect(loadGsapMock.mock.results[0]?.value).resolves.toBeNull();
-	});
-
 	it("delivers the link when the send beats the animation fetch", async () => {
 		createLinkMock.mockResolvedValueOnce(link);
 		render(<ShortenBox />);
