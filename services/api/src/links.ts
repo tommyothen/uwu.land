@@ -598,8 +598,7 @@ async function anonymousLink(
 			if (winner !== null) {
 				return winner;
 			}
-			// The hash belongs to a link awaiting deletion, so no retry can claim
-			// it; scheduled reconciliation frees it shortly.
+			// Another request may have claimed the hash since the dedupe read.
 			if (await urlHashReserved(env.DB, urlHash)) {
 				return publicationPending();
 			}
@@ -639,7 +638,10 @@ async function dedupeAnonymousLink(
 		await drizzle(env.DB).update(linksTable).set({ urlHash: null }).where(and(eq(linksTable.slug, reserved.slug), eq(linksTable.urlHash, urlHash))).run();
 		reserved = undefined;
 	}
-	if (reserved !== undefined && reserved.lifecycleState !== "pending_delete") {
+	if (reserved?.lifecycleState === "pending_delete") {
+		return publicationPending();
+	}
+	if (reserved !== undefined) {
 		if (reserved.lifecycleState === "pending_publish" || (await env.UWU.get(reserved.slug)) === null) {
 			const pending = { ...reserved, lifecycleState: "pending_publish" as const };
 			if (reserved.lifecycleState === "active") await drizzle(env.DB).update(linksTable).set({ lifecycleState: "pending_publish" }).where(and(eq(linksTable.slug, reserved.slug), eq(linksTable.lifecycleState, "active"))).run();
