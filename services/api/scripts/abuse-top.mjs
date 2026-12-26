@@ -1,15 +1,32 @@
 import { d1Rows } from "./wrangler.mjs";
 
 const { days, by } = parseArgs(process.argv.slice(2));
+
+// Seek to each stored state, including unfamiliar ones. CROSS JOIN keeps
+// states first so SQLite can seek by state and date in links_lifecycle_idx
+// even before ANALYZE.
+const recentLinks = `WITH RECURSIVE states(state) AS (
+	SELECT MIN(lifecycle_state) FROM links
+	UNION ALL
+	SELECT (SELECT MIN(lifecycle_state) FROM links WHERE lifecycle_state > states.state)
+	FROM states WHERE state IS NOT NULL
+), recent_links AS (
+	SELECT l.* FROM states CROSS JOIN links l
+	WHERE l.lifecycle_state = states.state
+		AND l.created_at >= unixepoch('now') - ${days} * 86400
+)`;
+
 if (by === "owner") {
-	topOwners(days);
+	topOwners();
 } else {
-	topDomains(days);
+	topDomains();
 }
 
 // Default view: links created in the window, grouped by destination hostname.
-function topDomains(days) {
-	const sql = `SELECT url, source, created_at AS createdAt FROM links WHERE created_at >= unixepoch('now') - ${days} * 86400`;
+function topDomains() {
+	const sql = `${recentLinks}
+		SELECT url, source, created_at AS createdAt
+		FROM recent_links`;
 	const rows = d1Rows(sql);
 	const totals = new Map();
 
@@ -49,15 +66,15 @@ function topDomains(days) {
 // account shows its Clerk user id; a deleted one shows its deleted_owner_hash.
 // Either value can be passed straight to `pnpm purge:owner`. Anonymous links
 // have neither and are left to the default view.
-function topOwners(days) {
+function topOwners() {
 	const rows = d1Rows(
-		`SELECT coalesce(l.owner_id, l.deleted_owner_hash) AS owner,
+		`${recentLinks}
+		SELECT coalesce(l.owner_id, l.deleted_owner_hash) AS owner,
 			CASE WHEN l.owner_id IS NULL THEN 'deleted' WHEN u.suspended_at IS NOT NULL THEN 'suspended' ELSE 'active' END AS account,
 			COUNT(*) AS totalLinks,
 			MAX(l.created_at) AS newestCreatedAt
-		FROM links l LEFT JOIN users u ON u.id = l.owner_id
-		WHERE l.created_at >= unixepoch('now') - ${days} * 86400
-			AND (l.owner_id IS NOT NULL OR l.deleted_owner_hash IS NOT NULL)
+		FROM recent_links l LEFT JOIN users u ON u.id = l.owner_id
+		WHERE l.owner_id IS NOT NULL OR l.deleted_owner_hash IS NOT NULL
 		GROUP BY l.owner_id, l.deleted_owner_hash
 		ORDER BY totalLinks DESC, owner`
 	);

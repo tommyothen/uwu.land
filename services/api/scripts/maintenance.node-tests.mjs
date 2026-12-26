@@ -157,6 +157,40 @@ test("abuse-top.mjs reads a D1 result larger than 1 MiB", () => {
 	assert.match(result.stdout, /busy\.example.*20000/);
 });
 
+test("abuse-top.mjs counts recent links across all stored states in both reports", () => {
+	withStub(
+		`import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(":memory:");
+db.exec(\`
+	CREATE TABLE users (id TEXT PRIMARY KEY, suspended_at INTEGER);
+	CREATE TABLE links (lifecycle_state TEXT NOT NULL, created_at INTEGER, owner_id TEXT,
+		deleted_owner_hash TEXT, url TEXT DEFAULT 'https://shop.example/', source TEXT DEFAULT 'api');
+	CREATE INDEX links_lifecycle_idx ON links(lifecycle_state, created_at);
+	INSERT INTO users VALUES ('user_a', NULL), ('user_b', 1);
+	INSERT INTO links (lifecycle_state, created_at, owner_id, deleted_owner_hash) VALUES
+		('active', unixepoch(), 'user_a', NULL),
+		('pending_publish', unixepoch(), 'user_b', NULL),
+		('pending_delete', unixepoch(), NULL, 'old_hash'),
+		('future', unixepoch(), 'user_a', NULL),
+		('future', unixepoch(), NULL, NULL),
+		('active', unixepoch() - 2 * 86400, 'user_a', NULL);
+\`);
+console.log(JSON.stringify([{ results: db.prepare(args.at(-1)).all() }]));`,
+		(run) => {
+			const domains = run("abuse-top.mjs", ["--days", "1"]);
+			assert.equal(domains.status, 0, domains.stderr);
+			assert.match(domains.stdout, /shop\.example.*\b5\b/);
+
+			const owners = run("abuse-top.mjs", ["--days", "1", "--by", "owner"]);
+			assert.equal(owners.status, 0, owners.stderr);
+			assert.match(owners.stdout, /user_a.*active.*\b2\b/);
+			assert.match(owners.stdout, /user_b.*suspended.*\b1\b/);
+			assert.match(owners.stdout, /old_hash.*deleted.*\b1\b/);
+			assert.doesNotMatch(owners.stdout, /\bnull\b/);
+		}
+	);
+});
+
 // wrangler 4 returns plain strings from `kv bulk get`; reading `.value` off
 // them made every ban look unset, so --manual and --auto both listed nothing.
 test("banned.mjs list sorts bans by value from plain bulk get output", () => {
