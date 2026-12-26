@@ -62,7 +62,7 @@ beforeEach(async () => {
 });
 
 describe("Clerk user webhook", () => {
-	it("refuses an oversized declared body before cloning or verifying it", async () => {
+	it("refuses an oversized declared body before verification", async () => {
 		const request = await signedRequest(
 			userUpsertPayload("user.created", "user_oversized", [], "")
 		);
@@ -94,6 +94,29 @@ describe("Clerk user webhook", () => {
 
 		expect(response.status).toBe(200);
 		expect(await findUser("user_no_length")).toBeDefined();
+	});
+
+	it("stores the signed event timestamp independently of the delivery time", async () => {
+		const response = await sendWebhook(
+			userUpsertPayload("user.updated", "user_timestamp", [], "")
+		);
+
+		expect(response.status).toBe(200);
+		const events = await drizzle(env.DB)
+			.select({ timestamp: clerkWebhookEvents.eventTimestamp })
+			.from(clerkWebhookEvents);
+		expect(events).toEqual([{ timestamp: 100 }]);
+	});
+
+	it.each([undefined, 1.5])("rejects a signed update with timestamp %s", async (timestamp) => {
+		const response = await sendWebhook({
+			type: "user.updated",
+			timestamp,
+			data: { id: "user_invalid", email_addresses: [] }
+		});
+
+		expect(response.status).toBe(400);
+		expect(await findUser("user_invalid")).toBeUndefined();
 	});
 
 	it("stores the normalized primary email identity on user creation", async () => {
