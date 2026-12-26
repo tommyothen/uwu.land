@@ -57,10 +57,6 @@ describe("isBannedPath", () => {
 		}
 		expect(isBannedPath(path)).toBe(false);
 	});
-	it("retains the last decoded path when an escape is malformed", () => {
-		expect(isBannedPath("/%/../wqamhcsom")).toBe(true);
-		expect(isBannedPath("/%25%2f..%2fwqamhcsom")).toBe(true);
-	});
 	it("matches a campaign path regardless of case or trailing slash", () => {
 		expect(isBannedPath("/wqamhcsom")).toBe(true);
 		expect(isBannedPath("/WQAMHCSOM/")).toBe(true);
@@ -77,14 +73,15 @@ describe("isBannedPath", () => {
 		expect(isBannedPath("/wqamhcsom%2f.")).toBe(true);
 	});
 
-	it("checks the raw path when percent-decoding fails", () => {
-		expect(isBannedPath("/%E0%A4%A/../wqamhcsom")).toBe(true);
-		expect(isBannedPath("/wqamhcsom/%/..")).toBe(true);
-		expect(isBannedPath("/%/../safe")).toBe(false);
-	});
-
-	it("ignores malformed percent-encoding", () => {
-		expect(isBannedPath("/%E0%A4%A")).toBe(false);
+	it.each([
+		["/%/../wqamhcsom", true],
+		["/%25%2f..%2fwqamhcsom", true],
+		["/%E0%A4%A/../wqamhcsom", true],
+		["/wqamhcsom/%/..", true],
+		["/%/../safe", false],
+		["/%E0%A4%A", false]
+	] as const)("keeps the last valid decoding of %s", (path, banned) => {
+		expect(isBannedPath(path)).toBe(banned);
 	});
 
 	it("leaves other paths alone", () => {
