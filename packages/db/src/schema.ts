@@ -134,20 +134,30 @@ export const stripeLifetimePurchases = sqliteTable(
 	]
 );
 
-export const apiKeys = sqliteTable("api_keys", {
-	id: text("id").primaryKey(),
-	userId: text("user_id")
-		.notNull()
-		.references(() => users.id),
-	name: text("name").notNull(),
-	keyHash: text("key_hash").notNull().unique(),
-	displayPrefix: text("display_prefix").notNull(),
-	createdAt: integer("created_at", { mode: "timestamp" })
-		.notNull()
-		.$defaultFn(() => new Date()),
-	lastUsedAt: integer("last_used_at", { mode: "timestamp" }),
-	revokedAt: integer("revoked_at", { mode: "timestamp" })
-});
+export const apiKeys = sqliteTable(
+	"api_keys",
+	{
+		id: text("id").primaryKey(),
+		userId: text("user_id")
+			.notNull()
+			.references(() => users.id),
+		name: text("name").notNull(),
+		keyHash: text("key_hash").notNull().unique(),
+		displayPrefix: text("display_prefix").notNull(),
+		createdAt: integer("created_at", { mode: "timestamp" })
+			.notNull()
+			.$defaultFn(() => new Date()),
+		lastUsedAt: integer("last_used_at", { mode: "timestamp" }),
+		revokedAt: integer("revoked_at", { mode: "timestamp" })
+	},
+	(t) => [
+		index("api_keys_user_revoked_created_idx").on(
+			t.userId,
+			t.revokedAt,
+			t.createdAt
+		)
+	]
+);
 
 export const links = sqliteTable(
 	"links",
