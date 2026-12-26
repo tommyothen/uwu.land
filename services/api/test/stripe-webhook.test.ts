@@ -1230,8 +1230,100 @@ describe("Stripe lifetime checkout webhook", () => {
 		).toMatchObject([{ id: "cs_async", status: "paid" }]);
 	});
 
-	// Money back before we managed to record the purchase: charge.refunded
-	// found no row to revoke, so nothing else would ever undo the entitlement.
+	it("keeps a partially refunded charge paid before checkout arrives", async () => {
+		const event = sessionPayload();
+		const stripeFetch = vi.fn<typeof fetch>(async (input) =>
+			String(input).includes("/payment_intents/")
+				? Response.json({ latest_charge: { refunded: false, amount: 5900, amount_refunded: 500 } })
+				: Response.json({ data: [] })
+		);
+		expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(200);
+		expect(stripeFetch).toHaveBeenCalledWith(
+			"https://api.stripe.com/v1/payment_intents/pi_test?expand[]=latest_charge",
+			expect.anything()
+		);
+		expect(await findTier("user_life")).toBe("pro");
+	});
+
+	it("records a lost dispute known only to Stripe", async () => {
+		const stripeFetch = vi.fn<typeof fetch>(async (input) =>
+			String(input).includes("/disputes?")
+				? Response.json({ data: [{ status: "lost" }] })
+				: Response.json({ latest_charge: { refunded: false } })
+		);
+		expect((await sendInjectedWebhook(sessionPayload(), { stripeFetch })).status).toBe(200);
+		expect(await findTier("user_life")).toBe("free");
+		expect(await drizzle(env.DB).select().from(stripeLifetimePurchases).all())
+			.toMatchObject([{ status: "disputed" }]);
+	});
+
+	it.each(["refunded", "disputed"] as const)(
+		"records a purchase as %s when the reversal lands during a stale Stripe lookup",
+		async (status) => {
+			await sendWebhook(
+				payload("customer.subscription.created", "active", {
+					userId: "user_life",
+					subscriptionId: "sub_keep"
+				})
+			);
+			const stripeFetch = vi.fn<typeof fetch>(async (input) => {
+				if (String(input).includes("/disputes?")) {
+					return Response.json({ data: [] });
+				}
+				if (String(input).includes("/subscriptions/")) {
+					return Response.json({ cancel_at_period_end: true });
+				}
+				const reversal = status === "refunded"
+					? await sendWebhook(chargePayload({ paymentIntent: "pi_test" }))
+					: await sendInjectedWebhook(disputePayload(), {
+							stripeFetch: async () => Response.json({ invoice: null })
+						});
+				expect(reversal.status).toBe(200);
+				return Response.json({ latest_charge: { refunded: false } });
+			});
+			const session = sessionPayload();
+			expect((await sendInjectedWebhook(session, { stripeFetch })).status).toBe(200);
+			expect(stripeFetch.mock.calls.some(([url]) => String(url).includes("/subscriptions/"))).toBe(false);
+			expect(await findTier("user_life")).toBe("pro");
+			const events = await drizzle(env.DB).select().from(stripeWebhookEvents).all();
+			expect(events.some(({ id }) => id.includes("pi_test"))).toBe(false);
+			expect(await drizzle(env.DB).select().from(stripeLifetimePurchases).all())
+				.toMatchObject([{ status }]);
+		}
+	);
+
+	it("retries compensation when deletion wins during checkout and the refund fails", async () => {
+		const event = sessionPayload({ eventId: "evt_delete_race" });
+		const refund = vi.fn<(url: string, body: string) => Promise<Response>>()
+			.mockResolvedValueOnce(new Response(null, { status: 503 }))
+			.mockResolvedValueOnce(Response.json({ error: { code: "charge_already_refunded" } }, { status: 400 }));
+		const stripeFetch = vi.fn<typeof fetch>(async (input, init) => {
+			if (init?.method === "POST") {
+				return refund(String(input), String(init.body));
+			}
+			if (String(input).includes("/disputes?")) {
+				return Response.json({ data: [] });
+			}
+			await drizzle(env.DB).insert(deletedUsers).values({
+				userId: "user_life", deletedAt: new Date()
+			}).run();
+			return Response.json({ latest_charge: { refunded: false } });
+		});
+
+		expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(500);
+		expect(await findWebhookEvent(event.id)).toBeUndefined();
+		expect(await findTier("user_life")).toBeUndefined();
+		expect(await drizzle(env.DB).select().from(stripeLifetimePurchases).all()).toEqual([]);
+		expect(await drizzle(env.DB).select().from(stripeCustomers).all()).toEqual([]);
+		expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(200);
+		expect(await findWebhookEvent(event.id)).toBeDefined();
+		expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(200);
+		expect(refund.mock.calls).toEqual([
+			["https://api.stripe.com/v1/refunds", "payment_intent=pi_test"],
+			["https://api.stripe.com/v1/refunds", "payment_intent=pi_test"]
+		]);
+	});
+
 	it("never entitles a purchase Stripe already refunded", async () => {
 		await sendWebhook(
 			payload("customer.subscription.created", "active", {
@@ -1240,10 +1332,9 @@ describe("Stripe lifetime checkout webhook", () => {
 			})
 		);
 		const stripeFetch = vi.fn<typeof fetch>(async (input) => {
-			if (String(input).startsWith("https://api.stripe.com/v1/refunds?")) {
+			if (String(input).includes("/payment_intents/")) {
 				return Response.json({
-					object: "list",
-					data: [{ id: "re_raced", status: "succeeded" }]
+					latest_charge: { amount: 5900, amount_refunded: 5900 }
 				});
 			}
 			return Response.json({ status: "canceled" });
@@ -1279,12 +1370,11 @@ describe("Stripe lifetime checkout webhook", () => {
 	});
 
 	it("entitles when the refund lookup itself fails", async () => {
-		const stripeFetch = vi.fn<typeof fetch>(async (input) => {
-			if (String(input).startsWith("https://api.stripe.com/v1/refunds?")) {
-				return new Response("nope", { status: 503 });
-			}
-			return Response.json({ status: "canceled" });
-		});
+		const stripeFetch = vi.fn<typeof fetch>(async (input) =>
+			String(input).includes("/payment_intents/")
+				? new Response("nope", { status: 503 })
+				: Response.json({ data: [] })
+		);
 		const consoleError = vi
 			.spyOn(console, "error")
 			.mockImplementation(() => {});
@@ -1301,6 +1391,10 @@ describe("Stripe lifetime checkout webhook", () => {
 			createExecutionContext()
 		);
 
+		expect(stripeFetch).toHaveBeenCalledWith(
+			"https://api.stripe.com/v1/payment_intents/pi_test?expand[]=latest_charge",
+			expect.anything()
+		);
 		expect(response.status).toBe(200);
 		expect(await findTier("user_lookup_fail")).toBe("pro");
 		consoleError.mockRestore();
@@ -1319,11 +1413,8 @@ describe("Stripe lifetime checkout webhook", () => {
 		const consoleError = vi
 			.spyOn(console, "error")
 			.mockImplementation(() => {});
-		const stripeFetch = vi.fn<typeof fetch>(async (input, init) => {
-			if (String(input).startsWith("https://api.stripe.com/v1/refunds?")) {
-				return Response.json({ object: "list", data: [] });
-			}
-			if ((init as RequestInit | undefined)?.method === "POST") {
+		const stripeFetch = stripeFetchWithNoRefunds((_url, init) => {
+			if (init?.method === "POST") {
 				return Response.json(
 					{
 						error: {
@@ -1477,7 +1568,7 @@ describe("Stripe lifetime checkout webhook", () => {
 		consoleError.mockRestore();
 	});
 
-	it("acknowledges and logs when a deleted user's refund has no secret", async () => {
+	it("leaves the event retryable when a deleted user's refund has no secret", async () => {
 		await drizzle(env.DB)
 			.insert(deletedUsers)
 			.values({ userId: "user_gone_nokey", deletedAt: new Date() })
@@ -1499,10 +1590,10 @@ describe("Stripe lifetime checkout webhook", () => {
 			createExecutionContext()
 		);
 
-		expect(response.status).toBe(200);
+		expect(response.status).toBe(500);
 		expect(stripeFetch).not.toHaveBeenCalled();
 		expect(consoleError).toHaveBeenCalled();
-		expect(await findWebhookEvent("evt_gone_nokey")).toBeDefined();
+		expect(await findWebhookEvent("evt_gone_nokey")).toBeUndefined();
 		expect(
 			await drizzle(env.DB).select().from(stripeLifetimePurchases).all()
 		).toEqual([]);
@@ -1732,11 +1823,7 @@ describe("Stripe dispute webhook", () => {
 			);
 			expect(dispute.status).toBe(200);
 
-			const sessionFetch = vi.fn<typeof fetch>(async (input) =>
-				String(input).startsWith("https://api.stripe.com/v1/disputes?")
-					? Response.json({ object: "list", data: [{ status: "lost" }] })
-					: Response.json({ object: "list", data: [] })
-			);
+			const sessionFetch = vi.fn<typeof fetch>();
 			const session = await sendInjectedWebhook(
 				sessionPayload({
 					metadataUserId: "user_dispute_early",
@@ -1746,6 +1833,7 @@ describe("Stripe dispute webhook", () => {
 				{ stripeFetch: sessionFetch }
 			);
 
+			expect(sessionFetch).not.toHaveBeenCalled();
 			expect(session.status).toBe(200);
 			expect(await findTier("user_dispute_early")).toBe("free");
 			expect(
@@ -2099,16 +2187,15 @@ function chargePayload(
 	};
 }
 
-// The lifetime handler asks Stripe whether the payment intent was already
-// refunded before it records anything, so an injected fetch has to answer that
-// lookup as well as the call the test is really about. An empty refund list
-// means "this payment stands".
 function stripeFetchWithNoRefunds(
 	rest: (url: string, init?: RequestInit) => Response
 ): ReturnType<typeof vi.fn<typeof fetch>> {
 	return vi.fn<typeof fetch>(async (input, init) => {
 		const url = String(input);
-		if (url.startsWith("https://api.stripe.com/v1/refunds?")) {
+		if (url.includes("/payment_intents/")) {
+			return Response.json({ latest_charge: { refunded: false } });
+		}
+		if (url.includes("/disputes?")) {
 			return Response.json({ object: "list", data: [] });
 		}
 		return rest(url, init as RequestInit | undefined);
