@@ -1,22 +1,24 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	billingIncompleteReasons,
 	CONTEXT,
-	DELETION_RECORD_COPY,
+	DELETION_REVIEW,
 	emailIdentityHash,
 	fetchAllStripeInvoices,
-	fetchLifetimePurchases,
 	formatTimestamp,
 	isClerkUserId,
 	isStripeCustomerId,
 	NO_DATA_COPY,
 	normalizeEmail,
-	selectClerkUser,
-	tombstonePurgeDate
+	selectClerkUser
 } from "./dsar.mjs";
 
 const scriptPath = fileURLToPath(new URL("./dsar.mjs", import.meta.url));
@@ -96,10 +98,6 @@ test("formatTimestamp converts D1 second values and passes null through", () => 
 	assert.equal(formatTimestamp("not-a-number"), null);
 });
 
-test("tombstonePurgeDate adds the 30-day retention window in seconds", () => {
-	assert.equal(tombstonePurgeDate(1784073600), "2026-08-14T00:00:00.000Z");
-});
-
 test("Stripe pagination keeps invoice order and credentials", async () => {
 	const invoices = ["in_1", "in_2", "in_3"].map((id) => ({ id, customer: "cus_1" }));
 	const paths = [];
@@ -133,43 +131,6 @@ test("Stripe rejects malformed pages, foreign invoices and cursor cycles", async
 	})), /repeated/);
 });
 
-test("fetchLifetimePurchases returns only the subject's rows, timestamps formatted", () => {
-	// A two-user store; the fake fetcher honours the WHERE user_id the query
-	// builds, so a wrong clause would surface the wrong owner's purchase.
-	const store = [
-		{
-			id: "li_subject",
-			price_id: "price_lifetime",
-			status: "paid",
-			user_id: "user_subject",
-			event_timestamp: 1784073600
-		},
-		{
-			id: "li_other",
-			price_id: "price_lifetime",
-			status: "paid",
-			user_id: "user_other",
-			event_timestamp: 1700000000
-		}
-	];
-	const fetchRows = (sql) => {
-		const match = sql.match(/WHERE user_id = '([^']+)'/);
-		assert.notEqual(match, null, `no user_id filter in: ${sql}`);
-		return store.filter((row) => row.user_id === match[1]);
-	};
-
-	const purchases = fetchLifetimePurchases("user_subject", fetchRows);
-
-	assert.deepEqual(purchases, [
-		{
-			id: "li_subject",
-			price_id: "price_lifetime",
-			status: "paid",
-			purchased_at: "2026-07-15T00:00:00.000Z"
-		}
-	]);
-});
-
 test("billingIncompleteReasons flags exactly the unfetchable Stripe cases", () => {
 	assert.deepEqual(billingIncompleteReasons(null, undefined), []);
 	assert.deepEqual(billingIncompleteReasons(null, "sk_test_x"), []);
@@ -191,7 +152,7 @@ test("billingIncompleteReasons flags exactly the unfetchable Stripe cases", () =
 test("requester-facing copy stays plain", () => {
 	const copy = [
 		...Object.values(CONTEXT),
-		DELETION_RECORD_COPY,
+		DELETION_REVIEW,
 		NO_DATA_COPY,
 		...billingIncompleteReasons("cus_ABC123", undefined),
 		...billingIncompleteReasons("cus_bad id", "sk_test_x")
@@ -200,4 +161,74 @@ test("requester-facing copy stays plain", () => {
 		assert.doesNotMatch(line, /[—–]/, `em/en dash in: ${line}`);
 		assert.doesNotMatch(line, /TODO|placeholder|lorem/i, `draft text in: ${line}`);
 	}
+});
+
+test("DSAR exports only the subject's records and withholds ambiguous deletion history", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "dsar-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const db = new DatabaseSync(join(dir, "test.db"));
+	t.after(() => db.close());
+	const migrations = new URL("../../../packages/db/migrations/", import.meta.url);
+	for (const file of readdirSync(migrations).filter((name) => name.endsWith(".sql")).sort()) {
+		db.exec(readFileSync(new URL(file, migrations), "utf8"));
+	}
+	db.exec(`
+		INSERT INTO users (id, created_at, suspended_at) VALUES ('user_1', 1, 1784073600), ('user_2', 2, NULL);
+		INSERT INTO api_keys (id, user_id, name, key_hash, display_prefix, created_at)
+			VALUES ('k1', 'user_1', 'Bot', 'private', 'uwu_', 1784073600123);
+		INSERT INTO stripe_customers VALUES ('user_1', 'cus_1', 1);
+		INSERT INTO stripe_webhook_events VALUES ('evt_1', 1784073600, 1784073600);
+		INSERT INTO stripe_lifetime_purchases VALUES
+			('cs_1', 'pi_1', 'cus_1', 'price_1', 'user_1', 'refunded', 1784073600, 'evt_1'),
+			('cs_2', 'pi_2', 'cus_2', 'price_2', 'user_2', 'paid', 1, 'evt_1');
+	`);
+	writeFileSync(join(dir, "wrangler.mjs"), `
+		import { DatabaseSync } from "node:sqlite";
+		const db = new DatabaseSync("test.db", { readOnly: true });
+		console.log(JSON.stringify([{ results: db.prepare(process.argv.at(-1)).all() }]));
+	`);
+	writeFileSync(join(dir, "providers.mjs"), `
+		globalThis.fetch = async (url) => {
+			const email = new URL(url).searchParams.get("email_address");
+			if (email) return Response.json(email === "a@example.com"
+				? [{ id: "user_1", email_addresses: [{ email_address: email }] }] : []);
+			if (url.endsWith("/customers/cus_1")) return Response.json({ id: "cus_1" });
+			if (url.includes("/invoices?customer=cus_1&")) {
+				return Response.json({ data: [{ id: "in_1", customer: "cus_1" }], has_more: false });
+			}
+			throw new Error("Unexpected provider request");
+		};
+	`);
+	const run = (...args) => spawnSync(process.execPath, ["--import", "./providers.mjs", scriptPath, ...args], {
+		cwd: dir, encoding: "utf8",
+		env: { UWU_WRANGLER_ENTRY: "wrangler.mjs", CLERK_SECRET_KEY: "stub", STRIPE_SECRET_KEY: "stub" }
+	});
+	const readExport = (result) => {
+		assert.equal(result.status, 0, result.stderr);
+		return JSON.parse(readFileSync(result.stdout.trim(), "utf8"));
+	};
+	const email = "a@example.com";
+	const record = readExport(run(email));
+	assert.equal(record.export_complete, true);
+	assert.equal(record.database.account.suspended_at, "2026-07-15T00:00:00.000Z");
+	assert.equal(record.database.api_keys[0].created_at, "2026-07-15T00:00:00.123Z");
+	assert.equal(record.database.api_keys[0].key_hash, undefined);
+	assert.equal(record.database.billing.stripe_invoices[0].id, "in_1");
+	assert.deepEqual(record.database.billing.lifetime_purchases, [{
+		id: "cs_1", price_id: "price_1", status: "refunded", latest_event_at: "2026-07-15T00:00:00.000Z"
+	}]);
+
+	db.prepare("INSERT INTO account_tombstones (event_id, email_hash, deleted_at) VALUES (?, ?, ?), (?, ?, ?)")
+		.run("first", emailIdentityHash(email), 1, "second", emailIdentityHash(email), 2);
+	const refused = run(email);
+	assert.equal(refused.status, 1);
+	assert.match(refused.stderr, /manual verification/);
+	assert.equal(refused.stdout, "");
+	const partial = run("a+other@example.com", "--allow-incomplete");
+	const result = readExport(partial);
+	assert.equal(result.export_complete, false);
+	assert.deepEqual(result.incomplete_reasons, [DELETION_REVIEW]);
+	assert.equal(result.deletion_record, undefined);
+	assert.equal(result.note, undefined);
+	assert.doesNotMatch(partial.stderr, /Send the reviewed export/);
 });

@@ -4,19 +4,10 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { d1Rows } from "./wrangler.mjs";
 
-// Answers a GDPR subject access request for one email address: looks the
-// person up in Clerk, pulls every row we hold in D1, optionally pulls billing
-// detail from Stripe, and writes a single JSON file ready to send back.
-// Always runs against production (--remote); a DSAR against dev data would be
-// meaningless. Verify the requester controls the email before running this.
-
-const TOMBSTONE_RETENTION_DAYS = 30;
-
-// Wording that ships to the requester inside the export. Keep it in plain
-// English and consistent with the privacy policy at apps/web/app/routes/privacy.tsx.
+// Verify control of the requested address before running this against production.
 export const CONTEXT = {
 	what_this_is:
-		"Everything uwu.land holds about you, exported on the date above. The identity section comes from Clerk, our sign-in provider. The database section comes from our own records.",
+		"This export shows the records we could retrieve for your request. If export_complete is false, incomplete_reasons explains what is missing. The identity section comes from Clerk, our sign-in provider. The database section comes from our own records.",
 	api_key_secrets:
 		"API key secrets are stored only as one-way hashes. We cannot include them because we do not have them.",
 	rate_limit_state:
@@ -31,11 +22,11 @@ export const CONTEXT = {
 	contact: "hello@uwu.land"
 };
 
-export const DELETION_RECORD_COPY =
-	"A one-way hash of your email address, kept for 30 days after account deletion so a closed account cannot be reopened to reset free-tier limits. It is deleted automatically after that.";
+export const DELETION_REVIEW =
+	"Deletion history needs manual verification because different addresses can share the same email hash. No deletion details are included.";
 
 export const NO_DATA_COPY =
-	"We hold no account and no data for this email address.";
+	"We found no current account or matching deletion record for this email address.";
 
 // Mirrors normalizeEmail in src/identity.ts; keep the two in sync. The
 // node-tests pin the same vectors so drift fails CI.
@@ -61,8 +52,7 @@ export function emailIdentityHash(email) {
 	return createHash("sha256").update(normalizeEmail(email), "utf8").digest("hex");
 }
 
-// Guards before embedding identifiers in SQL: wrangler's CLI has no bound
-// parameters, so anything interpolated must match a strict shape first.
+// Wrangler has no bound parameters. Validate identifiers before interpolation.
 export function isClerkUserId(value) {
 	return typeof value === "string" && /^user_[A-Za-z0-9]+$/.test(value);
 }
@@ -71,19 +61,16 @@ export function isStripeCustomerId(value) {
 	return typeof value === "string" && /^cus_[A-Za-z0-9]+$/.test(value);
 }
 
-// D1 timestamps are stored as integer seconds since the epoch (drizzle's
-// mode: "timestamp"; every webhook writer binds whole seconds). Null stays
-// null.
+// D1 timestamp columns use Unix seconds.
 export function formatTimestamp(value) {
 	if (value === null || value === undefined) return null;
 	const date = new Date(Number(value) * 1000);
 	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-export function tombstonePurgeDate(deletedAtSeconds) {
-	return formatTimestamp(
-		Number(deletedAtSeconds) + TOMBSTONE_RETENTION_DAYS * 86_400
-	);
+// Older API keys were created with Date.now() in milliseconds.
+function keyCreatedAt(seconds) {
+	return formatTimestamp(seconds >= 1_000_000_000_000 ? seconds / 1000 : seconds);
 }
 
 function parseArgs(args) {
@@ -93,7 +80,7 @@ function parseArgs(args) {
 		return { email: rest[0], allowIncomplete };
 	}
 	console.error(
-		"Usage: dsar.mjs <email> [--allow-incomplete]\nExports everything uwu.land holds for that address as a JSON file (a GDPR subject access request).\nWithout --allow-incomplete the script refuses to write an export it knows is missing data."
+		"Usage: dsar.mjs <email> [--allow-incomplete]\nExports records for that address as a JSON file (a GDPR subject access request).\nWithout --allow-incomplete the script refuses to write an export it knows is missing data."
 	);
 	process.exit(1);
 }
@@ -202,20 +189,16 @@ export function billingIncompleteReasons(customerId, stripeKey) {
 	return [];
 }
 
-// Reads the subject's lifetime purchases and serialises them for export.
-// Mirrors the subscriptions fields (id, price_id, status) and adds the
-// purchase time, formatting event_timestamp (Stripe's event `created`, in
-// seconds) the same way every other timestamp in this export is handled.
-// fetchRows is injectable so the node-tests can exercise the WHERE clause.
-export function fetchLifetimePurchases(userId, fetchRows = d1Rows) {
-	const rows = fetchRows(
+// Reversals overwrite the Stripe event time. Exclude internal payment references.
+function fetchLifetimePurchases(userId) {
+	const rows = d1Rows(
 		`SELECT id, price_id, status, event_timestamp FROM stripe_lifetime_purchases WHERE user_id = '${userId}'`
 	);
 	return rows.map((row) => ({
 		id: row.id,
 		price_id: row.price_id,
 		status: row.status,
-		purchased_at: formatTimestamp(row.event_timestamp)
+		latest_event_at: formatTimestamp(row.event_timestamp)
 	}));
 }
 
@@ -248,11 +231,11 @@ async function buildBilling(userId) {
 	return { billing, incompleteReasons: [] };
 }
 
-async function buildAccountExport(email, clerkUser) {
+async function buildAccountExport(clerkUser) {
 	const userId = clerkUser.id;
 	console.error("Reading the database…");
 	const accountRows = d1Rows(
-		`SELECT id, tier, created_at, email_hash, limited_until FROM users WHERE id = '${userId}'`
+		`SELECT id, tier, created_at, email_hash, limited_until, suspended_at FROM users WHERE id = '${userId}'`
 	);
 	const keyRows = d1Rows(
 		`SELECT id, name, display_prefix, created_at, last_used_at, revoked_at FROM api_keys WHERE user_id = '${userId}' ORDER BY created_at`
@@ -264,13 +247,7 @@ async function buildAccountExport(email, clerkUser) {
 	const account = accountRows[0] ?? null;
 	const { billing, incompleteReasons } = await buildBilling(userId);
 	return {
-		generated_at: new Date().toISOString(),
-		requested_for: email,
-		export_complete: incompleteReasons.length === 0,
-		...(incompleteReasons.length > 0
-			? { incomplete_reasons: incompleteReasons }
-			: {}),
-		identity: clerkUser,
+		incompleteReasons,
 		database: {
 			account:
 				account === null
@@ -280,13 +257,14 @@ async function buildAccountExport(email, clerkUser) {
 							tier: account.tier,
 							created_at: formatTimestamp(account.created_at),
 							email_hash: account.email_hash,
-							limited_until: formatTimestamp(account.limited_until)
+							limited_until: formatTimestamp(account.limited_until),
+							suspended_at: formatTimestamp(account.suspended_at)
 						},
 			api_keys: keyRows.map((row) => ({
 				id: row.id,
 				name: row.name,
 				display_prefix: row.display_prefix,
-				created_at: formatTimestamp(row.created_at),
+				created_at: keyCreatedAt(row.created_at),
 				last_used_at: formatTimestamp(row.last_used_at),
 				revoked_at: formatTimestamp(row.revoked_at)
 			})),
@@ -300,35 +278,17 @@ async function buildAccountExport(email, clerkUser) {
 				created_at: formatTimestamp(row.created_at)
 			})),
 			billing
-		},
-		context: CONTEXT
+		}
 	};
 }
 
-function buildNoAccountExport(email) {
-	console.error("No Clerk account found. Checking for a deletion record…");
+function deletionReviewReasons(email) {
+	// A normalised hash cannot prove ownership, even for a single match.
 	const hash = emailIdentityHash(email);
-	const tombstones = d1Rows(
-		`SELECT deleted_at FROM account_tombstones WHERE email_hash = '${hash}' ORDER BY deleted_at DESC`
+	const matches = d1Rows(
+		`SELECT 1 FROM account_tombstones WHERE email_hash = '${hash}' LIMIT 1`
 	);
-	const newest = tombstones[0] ?? null;
-	return {
-		generated_at: new Date().toISOString(),
-		requested_for: email,
-		export_complete: true,
-		identity: null,
-		database: null,
-		deletion_record:
-			newest === null
-				? null
-				: {
-						what: DELETION_RECORD_COPY,
-						deleted_at: formatTimestamp(newest.deleted_at),
-						purged_by: tombstonePurgeDate(newest.deleted_at)
-					},
-		note: newest === null ? NO_DATA_COPY : undefined,
-		context: CONTEXT
-	};
+	return matches.length ? [DELETION_REVIEW] : [];
 }
 
 async function main() {
@@ -337,21 +297,28 @@ async function main() {
 
 	console.error("Looking up the account in Clerk…");
 	const clerkUser = await findClerkUser(email, clerkKey);
-	const record =
-		clerkUser === null
-			? buildNoAccountExport(email)
-			: await buildAccountExport(email, clerkUser);
+	const { database, incompleteReasons } = clerkUser === null
+		? { database: null, incompleteReasons: [] }
+		: await buildAccountExport(clerkUser);
+	incompleteReasons.push(...deletionReviewReasons(email));
+	const record = {
+		generated_at: new Date().toISOString(),
+		requested_for: email,
+		export_complete: incompleteReasons.length === 0,
+		incomplete_reasons: incompleteReasons.length ? incompleteReasons : undefined,
+		identity: clerkUser,
+		database,
+		note: !clerkUser && !incompleteReasons.length ? NO_DATA_COPY : undefined,
+		context: CONTEXT
+	};
 
-	// An export that says "everything we hold" must actually be everything.
-	// Refuse to write a knowingly incomplete file unless explicitly overridden;
-	// the override still stamps export_complete: false into the record.
 	if (record.export_complete !== true && !allowIncomplete) {
 		console.error("INCOMPLETE: this export is missing data, so it was not written.");
 		for (const reason of record.incomplete_reasons) {
 			console.error(`  - ${reason}`);
 		}
 		console.error(
-			"Fetch the missing pieces and run again, or pass --allow-incomplete to write it anyway."
+			"Resolve the missing records manually or pass --allow-incomplete to write a partial file."
 		);
 		process.exit(1);
 	}
@@ -379,15 +346,15 @@ async function main() {
 
 	if (record.export_complete !== true) {
 		console.error(
-			"INCOMPLETE: the file is stamped export_complete: false. Fetch the missing pieces before sending it."
+			"INCOMPLETE: the file is stamped export_complete: false. Do not send it. Resolve the missing records manually."
 		);
 		for (const reason of record.incomplete_reasons) {
 			console.error(`  - ${reason}`);
 		}
+	} else {
+		console.error("Send the reviewed export to the verified requester.");
 	}
-	console.error(
-		"This file holds personal data. Send it to the requester, then delete your copy."
-	);
+	console.error("This file holds personal data. Delete your copy when finished.");
 	console.log(outPath);
 }
 
