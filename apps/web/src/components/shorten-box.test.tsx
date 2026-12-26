@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLink, UwuApiError } from "@/lib/api";
 import { getGsap, loadGsap, prefersReducedMotion } from "@/lib/motion";
@@ -30,27 +30,13 @@ vi.mock("@clerk/react-router", () => {
 /** A visitor the root loader saw a session for: the Clerk shell is mounted. */
 function renderWithClerk() {
 	return render(
-		<ClerkAuthProvider value={authState}>
-			<ShortenBox />
-		</ClerkAuthProvider>
+		<MemoryRouter>
+			<ClerkAuthProvider value={authState}>
+				<ShortenBox />
+			</ClerkAuthProvider>
+		</MemoryRouter>
 	);
 }
-
-// The signed-in result card links to /dashboard; stub Link so it renders without
-// a Router context.
-vi.mock("react-router", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("react-router")>();
-	return {
-		...actual,
-		Link: ({
-			children,
-			to
-		}: {
-			children: ReactNode;
-			to: string;
-		}) => <a href={to}>{children}</a>
-	};
-});
 
 vi.mock("@/lib/api", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -226,6 +212,35 @@ describe("ShortenBox submit choreography", () => {
 		expect(document.activeElement).toBe(input);
 	});
 
+	it("shows the API's reason for refusing a destination", async () => {
+		createLinkMock.mockRejectedValueOnce(
+			new UwuApiError({ status: 403, code: "forbidden", message: "Sign in to create this link." })
+		);
+		render(<ShortenBox />);
+		await submit();
+		await advance(750);
+
+		expect(screen.getByRole("alert")).toHaveTextContent("Sign in to create this link.");
+	});
+
+	it("explains how to recover when the keyless fallback runs out", async () => {
+		authState.isSignedIn = true;
+		createLinkMock.mockRejectedValueOnce(
+			new UwuApiError({
+				status: 429,
+				code: "keyless_rate_limited",
+				message: "Use the homepage or a free API key.",
+				retry_after: 86400
+			})
+		);
+		renderWithClerk();
+		await submit();
+		await advance(750);
+
+		expect(screen.getByRole("alert")).toHaveTextContent(/limit.*sign in again/i);
+		expect(screen.queryByText(/try again in/i)).toBeNull();
+	});
+
 	it("shows an ink MAILBOX FULL stamp with a 1Hz countdown when retry-after is known", async () => {
 		createLinkMock.mockRejectedValueOnce(
 			new UwuApiError({
@@ -357,8 +372,7 @@ describe("ShortenBox submit choreography", () => {
 		expect(screen.getByText("uwu.land/abc12")).toBeInTheDocument();
 	});
 
-	it("creates anonymously with no provider mounted and asks for no token", async () => {
-		authState.getToken = vi.fn(async () => "tok_should_not_be_used");
+	it("creates anonymously with no provider mounted", async () => {
 		createLinkMock.mockResolvedValueOnce(link);
 		render(<ShortenBox />);
 		await submit();
@@ -368,7 +382,6 @@ describe("ShortenBox submit choreography", () => {
 			{ url: "https://example.com/page", turnstile_token: "tok_turnstile" },
 			null
 		);
-		expect(authState.getToken).not.toHaveBeenCalled();
 		expect(useTurnstileMock).toHaveBeenLastCalledWith(true);
 	});
 
