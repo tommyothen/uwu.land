@@ -62,6 +62,15 @@ type AuthenticatedPrincipal = Extract<
 type LinkRow = typeof linksTable.$inferSelect;
 type NewLink = typeof linksTable.$inferInsert;
 
+const summaryColumns = {
+	slug: linksTable.slug,
+	url: linksTable.url,
+	clicks: linksTable.clicks,
+	createdAt: linksTable.createdAt,
+	externalRef: linksTable.externalRef
+};
+type LinkSummaryRow = Pick<LinkRow, keyof typeof summaryColumns>;
+
 export interface LinkHandlersOptions {
 	generateId?: IdGenerator;
 	auth?: AuthOptions;
@@ -268,7 +277,7 @@ export async function listLinks(
 	}
 
 	const rows = await db
-		.select()
+		.select(summaryColumns)
 		.from(linksTable)
 		.where(and(...conditions))
 		.orderBy(desc(linksTable.createdAt), desc(linksTable.slug))
@@ -622,7 +631,16 @@ async function dedupeAnonymousLink(
 	urlHash: string,
 	normalized: string
 ): Promise<Response | null> {
-	let [reserved] = await drizzle(env.DB).select().from(linksTable).where(eq(linksTable.urlHash, urlHash)).limit(1).all();
+	let [reserved] = await drizzle(env.DB)
+		.select({
+			slug: linksTable.slug,
+			url: linksTable.url,
+			lifecycleState: linksTable.lifecycleState
+		})
+		.from(linksTable)
+		.where(eq(linksTable.urlHash, urlHash))
+		.limit(1)
+		.all();
 	if (reserved !== undefined && normalizeUrl(reserved.url) !== normalized) {
 		await drizzle(env.DB).update(linksTable).set({ urlHash: null }).where(and(eq(linksTable.slug, reserved.slug), eq(linksTable.urlHash, urlHash))).run();
 		reserved = undefined;
@@ -726,9 +744,9 @@ async function insertWithRandomSlug(
 	throw new Error("Unable to generate a unique slug");
 }
 
-async function findLink(dbBinding: D1Database, slug: string): Promise<LinkRow | null> {
+async function findLink(dbBinding: D1Database, slug: string) {
 	const [row] = await drizzle(dbBinding)
-		.select()
+		.select({ ...summaryColumns, ownerId: linksTable.ownerId })
 		.from(linksTable)
 		.where(eq(linksTable.slug, slug))
 		.limit(1)
@@ -736,7 +754,7 @@ async function findLink(dbBinding: D1Database, slug: string): Promise<LinkRow | 
 	return row ?? null;
 }
 
-function linkSummary(row: LinkRow): LinkSummary {
+function linkSummary(row: LinkSummaryRow): LinkSummary {
 	const summary: LinkSummary = {
 		slug: row.slug,
 		short_url: `https://uwu.land/${row.slug}`,
@@ -760,7 +778,7 @@ function sourceForAuth(auth: AuthPrincipal): "web-anon" | "api" | "dashboard" {
 	return "dashboard";
 }
 
-function encodeCursor(row: LinkRow): string {
+function encodeCursor(row: Pick<LinkRow, "createdAt" | "slug">): string {
 	return base64UrlEncode(
 		JSON.stringify({
 			created_at: row.createdAt.toISOString(),
