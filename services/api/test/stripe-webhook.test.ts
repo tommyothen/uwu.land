@@ -708,6 +708,17 @@ describe("Stripe subscription webhook", () => {
 		).toEqual([]);
 	});
 
+	it("ignores another product after account deletion", async () => {
+		await drizzle(env.DB).insert(deletedUsers).values({ userId: "user_test", deletedAt: new Date() }).run();
+		const stripeFetch = vi.fn<typeof fetch>();
+		const response = await sendInjectedWebhook(
+			payload("customer.subscription.created", "active", { priceId: "price_other" }),
+			{ stripeFetch }
+		);
+		expect(response.status).toBe(200);
+		expect(stripeFetch).not.toHaveBeenCalled();
+	});
+
 	it("returns 500 without recording the event when the backstop cancel fails", async () => {
 		await drizzle(env.DB)
 			.insert(deletedUsers)
@@ -1071,6 +1082,13 @@ describe("Stripe lifetime checkout webhook", () => {
 				subscriptionId: "sub_upgrade"
 			})
 		);
+		await sendWebhook(
+			payload("customer.subscription.created", "active", {
+				userId: "user_upgrade",
+				subscriptionId: "sub_other",
+				priceId: "price_other"
+			})
+		);
 		const stripeFetch = stripeFetchWithNoRefunds(() =>
 			Response.json({ status: "canceled" })
 		);
@@ -1089,6 +1107,7 @@ describe("Stripe lifetime checkout webhook", () => {
 		);
 
 		expect(response.status).toBe(200);
+		expect(stripeFetch.mock.calls.filter(([url]) => String(url).includes("/subscriptions/"))).toHaveLength(1);
 		const [url, init] = subscriptionCall(stripeFetch);
 		expect(url).toBe("https://api.stripe.com/v1/subscriptions/sub_upgrade");
 		// Not a DELETE: the buyer keeps the days they already paid for, and the

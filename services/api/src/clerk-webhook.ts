@@ -1,10 +1,9 @@
 import { verifyWebhook } from "@clerk/backend/webhooks";
 import type { Context } from "hono";
-import { TERMINAL_STATUS_SQL } from "./billing-shared";
 import { emailIdentityHash } from "./identity";
 import { hashKey } from "./keys";
 import { isRecord, readJson } from "./request-utils";
-import { cancelStripeSubscription } from "./stripe-cancel";
+import { cancellableSubscriptions, cancelStripeSubscription } from "./stripe-cancel";
 import type { Env } from "./worker";
 
 const RELEVANT_EVENT_TYPES = new Set([
@@ -95,9 +94,8 @@ export async function clerkWebhook(
 	}
 	if (
 		!(await cancelUserSubscriptions(
-			c.env.DB,
+			c.env,
 			options.stripeFetch ?? fetch,
-			c.env.STRIPE_SECRET_KEY,
 			event.userId
 		))
 	) {
@@ -338,21 +336,12 @@ async function finishDeletion(env: Env, event: UserDeletedEvent): Promise<void> 
 }
 
 async function cancelUserSubscriptions(
-	db: D1Database,
+	env: Env,
 	stripeFetch: typeof fetch,
-	secret: string | undefined,
 	userId: string
 ): Promise<boolean> {
-	// Everything except terminal statuses, so an unknown future status is
-	// still cancelled: a paused/unpaid/incomplete subscription must not
-	// outlive the account either, and it counts toward the unset-secret
-	// fail-safe below.
-	const subscriptions = await db
-		.prepare(
-			`SELECT id FROM stripe_subscriptions WHERE user_id = ? AND status NOT IN (${TERMINAL_STATUS_SQL})`
-		)
-		.bind(userId)
-		.all<{ id: string }>();
+	const secret = env.STRIPE_SECRET_KEY;
+	const subscriptions = await cancellableSubscriptions(env, userId);
 	if (secret === undefined || secret.length === 0) {
 		if (subscriptions.results.length === 0) {
 			return true;

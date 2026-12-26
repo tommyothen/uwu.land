@@ -1,9 +1,8 @@
+import { configuredPriceIds, TERMINAL_STATUSES } from "./billing-shared";
 import { isRecord } from "./request-utils";
 import { cancelStripeSubscription } from "./stripe-cancel";
 import type { Env } from "./worker";
 
-// Stripe's maximum list page size. Also keeps the per-page deleted_users
-// lookup within D1's 100-bound-parameter limit.
 const PAGE_SIZE = 100;
 // Safety cap so a runaway subscription count cannot pin the scheduled
 // handler; at 100 per page this covers 5,000 live subscriptions per sweep.
@@ -11,7 +10,7 @@ const MAX_PAGES = 50;
 // Statuses that can never bill again. The default subscriptions list already
 // excludes canceled, but incomplete_expired can still appear and cancelling
 // it is a Stripe error, so both are filtered here.
-const TERMINAL_STATUSES = new Set(["canceled", "incomplete_expired"]);
+const terminalStatuses = new Set<string>(TERMINAL_STATUSES);
 
 export interface SubscriptionSweepResult {
 	scanned: number;
@@ -23,6 +22,7 @@ export interface SubscriptionSweepResult {
 
 interface SweepCandidate {
 	subscriptionId: string;
+	customerId: string;
 	userId: string;
 }
 
@@ -39,7 +39,7 @@ interface SweepCandidate {
 // table and is read-after-write consistent, unlike the Search API. Re-running
 // is safe: cancelStripeSubscription treats already-canceled as "ok".
 export async function sweepDeletedUserSubscriptions(
-	env: Pick<Env, "DB" | "STRIPE_SECRET_KEY">,
+	env: Env,
 	stripeFetch: typeof fetch = fetch
 ): Promise<SubscriptionSweepResult> {
 	const result: SubscriptionSweepResult = {
@@ -55,6 +55,7 @@ export async function sweepDeletedUserSubscriptions(
 		return result;
 	}
 
+	const prices = configuredPriceIds(env);
 	let startingAfter: string | null = null;
 	for (let page = 0; page < MAX_PAGES; page++) {
 		const listed = await listSubscriptionsPage(
@@ -80,31 +81,32 @@ export async function sweepDeletedUserSubscriptions(
 			result.scanned++;
 			if (
 				typeof entry.status === "string" &&
-				TERMINAL_STATUSES.has(entry.status)
+				terminalStatuses.has(entry.status)
 			) {
 				continue;
 			}
 			const metadata = isRecord(entry.metadata) ? entry.metadata : null;
 			const userId = metadata?.userId;
-			if (typeof userId !== "string" || userId.length === 0) {
-				// Not attributable to an account (e.g. created by hand in the
-				// Stripe dashboard); never cancel what we cannot attribute.
+			const items = isRecord(entry.items) ? entry.items : null;
+			const item = items && Array.isArray(items.data) ? items.data[0] : null;
+			const price = isRecord(item) && isRecord(item.price) ? item.price.id : null;
+			if (
+				typeof userId !== "string" || !userId ||
+				typeof entry.customer !== "string" || !entry.customer ||
+				typeof price !== "string" || !price || !prices.includes(price)
+			) {
 				result.skipped++;
 				continue;
 			}
-			candidates.push({ subscriptionId: entry.id, userId });
+			candidates.push({ subscriptionId: entry.id, customerId: entry.customer, userId });
 		}
 
-		const deleted = await deletedUserIds(env.DB, candidates);
-		for (const candidate of candidates) {
-			if (!deleted.has(candidate.userId)) {
-				continue;
-			}
+		for (const subscriptionId of await orphanIds(env.DB, candidates)) {
 			result.orphaned++;
 			const outcome = await cancelStripeSubscription(
 				stripeFetch,
 				secret,
-				candidate.subscriptionId
+				subscriptionId
 			);
 			if (outcome === "ok") {
 				result.cancelled++;
@@ -169,20 +171,21 @@ async function listSubscriptionsPage(
 	return { entries: payload.data, hasMore: payload.has_more === true };
 }
 
-async function deletedUserIds(
-	db: D1Database,
-	candidates: SweepCandidate[]
-): Promise<Set<string>> {
-	const userIds = [...new Set(candidates.map((c) => c.userId))];
-	if (userIds.length === 0) {
-		return new Set();
+// Keep the whole page in one bind parameter. Deletion erases local rows,
+// so use checkout metadata only when no surviving owner contradicts it.
+async function orphanIds(db: D1Database, candidates: SweepCandidate[]) {
+	if (candidates.length === 0) {
+		return [];
 	}
-	const placeholders = userIds.map(() => "?").join(", ");
 	const { results } = await db
 		.prepare(
-			`SELECT user_id FROM deleted_users WHERE user_id IN (${placeholders})`
+			`SELECT value ->> '$.subscriptionId' AS id FROM json_each(?)
+			 JOIN deleted_users d ON d.user_id = value ->> '$.userId'
+			 LEFT JOIN stripe_customers c ON c.customer_id = value ->> '$.customerId'
+			 LEFT JOIN stripe_subscriptions s ON s.id = value ->> '$.subscriptionId'
+			 WHERE COALESCE(c.user_id, s.user_id, d.user_id) = d.user_id`
 		)
-		.bind(...userIds)
-		.all<{ user_id: string }>();
-	return new Set(results.map((row) => row.user_id));
+		.bind(JSON.stringify(candidates))
+		.all<{ id: string }>();
+	return results.map((row) => row.id);
 }
