@@ -3,13 +3,8 @@ export interface CloudPath {
 	token: "--cloud-1" | "--cloud-2" | "--cloud-3";
 }
 
-/**
- * Trimmed to the strip the band actually shows: the ink spans y 402.65 (the
- * highest cloud-1 crest) to 560, and 370 leaves the ~33 units of sky above it
- * that the design has always rendered at 1440 wide. Because the plates paint
- * with `preserveAspectRatio="none"`, this box maps 1:1 onto the band at every
- * width — no crest can be sliced off the top (see `cloud-field.tsx`).
- */
+// Keep 33 units of sky above the highest crest. The plates stretch to fit
+// the band, so a tighter viewBox would change their proportions.
 export const CLOUD_VIEWBOX = "0 370 1440 190";
 
 export const CLOUD_PATHS: [CloudPath, CloudPath, CloudPath] = [
