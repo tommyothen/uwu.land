@@ -38,64 +38,43 @@ async function stripeGet(
 	}
 }
 
-// Whether any item in a Stripe list matches, or null when the payload is not a
-// list we can read.
-function listSome(
-	payload: Record<string, unknown> | "missing" | "failed",
-	match: (item: Record<string, unknown>) => boolean
-): boolean | null {
-	if (typeof payload === "string" || !Array.isArray(payload.data)) {
-		return null;
-	}
-	return payload.data.some((item) => isRecord(item) && match(item));
+// Stripe reports cumulative refunds on the charge. A single refund record
+// cannot distinguish a partial refund from the last of several instalments.
+export function fullyRefunded(charge: Record<string, unknown>): boolean {
+	return charge.refunded === true ||
+		(typeof charge.amount === "number" &&
+			charge.amount > 0 &&
+			typeof charge.amount_refunded === "number" &&
+			charge.amount_refunded >= charge.amount);
 }
 
-/**
- * Whether the money behind a payment intent has already gone back, by refund
- * or by a lost dispute.
- *
- * Guards the entitlement write: `charge.refunded` or `charge.dispute.closed`
- * for a purchase we have not recorded yet finds no row to revoke and is
- * acknowledged, so if the session event is still being retried when either
- * lands, the retry would otherwise insert a fresh `paid` row that nothing ever
- * revokes.
- *
- * "unknown" means Stripe could not be asked. Callers should entitle anyway: a
- * reversal racing a stuck session event is rare, a transport failure is rare,
- * and withholding First-Class from someone who paid is worse than the manual
- * cleanup of their conjunction.
- */
+// Check historical reversals before cancelling a subscription. If Stripe is
+// unavailable, the local reversal records still take precedence over payment.
 export async function paymentIntentReversal(
 	stripeFetch: typeof fetch,
 	secret: string,
 	paymentIntentId: string
 ): Promise<"refunded" | "disputed" | "none" | "unknown"> {
-	const query = `payment_intent=${encodeURIComponent(paymentIntentId)}`;
-	const [refunds, disputes] = await Promise.all([
+	const id = encodeURIComponent(paymentIntentId);
+	const [intent, disputes] = await Promise.all([
 		stripeGet(
 			stripeFetch,
 			secret,
-			`https://api.stripe.com/v1/refunds?${query}&limit=1`
+			`https://api.stripe.com/v1/payment_intents/${id}?expand[]=latest_charge`
 		),
-		stripeGet(stripeFetch, secret, `https://api.stripe.com/v1/disputes?${query}`)
+		stripeGet(stripeFetch, secret, `https://api.stripe.com/v1/disputes?payment_intent=${id}`)
 	]);
-	// A refund in any non-failed state counts: `pending` still means the money
-	// is on its way back, so entitling would hand out First-Class for free.
-	const refunded = listSome(
-		refunds,
-		(refund) =>
-			typeof refund.status === "string" &&
-			refund.status !== "failed" &&
-			refund.status !== "canceled"
-	);
-	const disputed = listSome(disputes, (dispute) => dispute.status === "lost");
-	if (refunded === true) {
+	const charge = isRecord(intent) ? intent.latest_charge : null;
+	if (isRecord(charge) && fullyRefunded(charge)) {
 		return "refunded";
 	}
-	if (disputed === true) {
+	if (!isRecord(disputes) || !Array.isArray(disputes.data)) {
+		return "unknown";
+	}
+	if (disputes.data.some((item) => isRecord(item) && item.status === "lost")) {
 		return "disputed";
 	}
-	return refunded === null || disputed === null ? "unknown" : "none";
+	return isRecord(charge) ? "none" : "unknown";
 }
 
 // Refunds a payment intent in full. Used by the stripe webhook's

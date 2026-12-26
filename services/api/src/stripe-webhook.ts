@@ -12,6 +12,7 @@ import { isRecord, readJson } from "./request-utils";
 import { cancelStripeSubscription } from "./stripe-cancel";
 import {
 	chargeSubscriptionId,
+	fullyRefunded,
 	paymentIntentReversal,
 	refundStripePaymentIntent
 } from "./stripe-refund";
@@ -578,20 +579,16 @@ async function handleCheckoutSessionCompleted(
 		return c.text("Invalid webhook payload.", 400);
 	}
 
-	if (await isDeletedUser(c.env.DB, userId)) {
-		// The account is gone but Checkout still took the money. Refund it and
-		// never entitle anyone. On refund failure fail closed with a 500 and do
-		// NOT record the event, so Stripe's retry re-runs this branch. A missing
-		// key can't be fixed by retrying forever, so log loudly and acknowledge
-		// instead (mirrors the subscription backstop above).
+	// A deletion can win either before the lookup or inside the final batch.
+	// Only acknowledge once Stripe accepts the refund in either case.
+	const refundDeletedPayment = async () => {
 		const stripeSecret = c.env.STRIPE_SECRET_KEY;
 		if (stripeSecret === undefined || stripeSecret.length === 0) {
 			console.error(
 				"deleted user's lifetime payment could not be refunded: STRIPE_SECRET_KEY unset",
 				{ paymentIntentId: paymentIntent }
 			);
-			await recordWebhookEvent(c.env.DB, eventId, eventTimestamp);
-			return new Response(null, { status: 200 });
+			return c.text("Unable to refund Stripe payment.", 500);
 		}
 		if (
 			(await refundStripePaymentIntent(
@@ -604,29 +601,25 @@ async function handleCheckoutSessionCompleted(
 		}
 		await recordWebhookEvent(c.env.DB, eventId, eventTimestamp);
 		return new Response(null, { status: 200 });
+	};
+	if (await isDeletedUser(c.env.DB, userId)) {
+		return refundDeletedPayment();
 	}
 
-	// Was this payment already refunded or lost to a dispute before we managed
-	// to record it? Only reachable when the session event was retried for a
-	// while (a fail-closed 500 below, or a webhook backlog) and the money went
-	// back in the meantime: `charge.refunded` or `charge.dispute.closed` found
-	// no row to revoke and was acknowledged, so nothing else would ever undo the
-	// entitlement. Checked BEFORE the cancellation step: a reversed purchase
-	// must not end their subscription either. Existing rows skip the lookup: a
-	// replayed event is the common case and the row already tells us the
-	// outcome.
-	const existingPurchase = await c.env.DB.prepare(
-		"SELECT status FROM stripe_lifetime_purchases WHERE id = ?"
+	// Check before scheduling cancellation, then check the local markers
+	// again inside the insert in case a reversal arrived during Stripe I/O.
+	const reversalKeys = [`refunded:${paymentIntent}`, `disputed:${paymentIntent}`];
+	const existing = await c.env.DB.prepare(
+		`SELECT COALESCE(
+			(SELECT status FROM stripe_lifetime_purchases WHERE id = ?),
+			${REVERSAL_STATUS_SQL}
+		) AS status`
 	)
-		.bind(sessionId)
-		.first<{ status: PurchaseStatus }>();
+		.bind(sessionId, ...reversalKeys)
+		.first<{ status: PurchaseStatus | null }>();
 	const purchaseSecret = c.env.STRIPE_SECRET_KEY;
-	let purchaseStatus: PurchaseStatus = existingPurchase?.status ?? "paid";
-	if (
-		existingPurchase === null &&
-		purchaseSecret !== undefined &&
-		purchaseSecret.length > 0
-	) {
+	let purchaseStatus: PurchaseStatus = existing?.status ?? "paid";
+	if (!existing?.status && purchaseSecret) {
 		const reversal = await paymentIntentReversal(
 			options.stripeFetch ?? fetch,
 			purchaseSecret,
@@ -689,10 +682,12 @@ async function handleCheckoutSessionCompleted(
 	// Single batch, guarded like applySubscriptionEvent: a deletion committing
 	// after the isDeletedUser fast path must not resurrect any row, so the
 	// deleted_users guard is folded into every write.
-	await c.env.DB.batch([
+	const [receipt] = await c.env.DB.batch([
 		c.env.DB.prepare(
-			"INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING"
-		).bind(eventId, eventTimestamp, nowMs),
+			`INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at)
+			 SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?)
+			 ON CONFLICT (id) DO NOTHING`
+		).bind(eventId, eventTimestamp, nowMs, userId),
 		c.env.DB.prepare(
 			"INSERT INTO users (id, tier, created_at) SELECT ?, 'free', ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?) ON CONFLICT (id) DO NOTHING"
 		).bind(userId, nowSeconds, userId),
@@ -705,13 +700,17 @@ async function handleCheckoutSessionCompleted(
 			"INSERT INTO stripe_customers (user_id, customer_id, created_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?) ON CONFLICT (user_id) DO NOTHING"
 		).bind(userId, customer, nowSeconds, userId),
 		c.env.DB.prepare(
-			"INSERT INTO stripe_lifetime_purchases (id, payment_intent_id, customer_id, price_id, user_id, status, event_timestamp, event_id) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?) ON CONFLICT (id) DO NOTHING"
+			`INSERT INTO stripe_lifetime_purchases (id, payment_intent_id, customer_id, price_id, user_id, status, event_timestamp, event_id)
+			 SELECT ?, ?, ?, ?, ?, COALESCE(${REVERSAL_STATUS_SQL}, ?), ?, ?
+			 WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?)
+			 ON CONFLICT (id) DO NOTHING`
 		).bind(
 			sessionId,
 			paymentIntent,
 			customer,
 			priceId,
 			userId,
+			...reversalKeys,
 			purchaseStatus,
 			eventTimestamp,
 			eventId,
@@ -719,7 +718,63 @@ async function handleCheckoutSessionCompleted(
 		),
 		tierRecomputeStatement(c.env.DB, c.env, userId)
 	]);
+	// A concurrent delivery can also cause zero changes. Its receipt means
+	// that the purchase or refund already succeeded.
+	if (receipt?.meta.changes === 0) {
+		const recorded = await c.env.DB.prepare(
+			"SELECT 1 FROM stripe_webhook_events WHERE id = ?"
+		).bind(eventId).first();
+		if (!recorded) {
+			return refundDeletedPayment();
+		}
+	}
 	return new Response(null, { status: 200 });
+}
+
+// These keys cannot collide with Stripe event ids. They expire alongside
+// unreferenced receipts after 30 days. Older checkouts still query Stripe.
+const REVERSAL_STATUS_SQL = `CASE
+	WHEN EXISTS (SELECT 1 FROM stripe_webhook_events WHERE id = ?) THEN 'refunded'
+	WHEN EXISTS (SELECT 1 FROM stripe_webhook_events WHERE id = ?) THEN 'disputed'
+END`;
+
+// Check for a purchase and mark an unmatched reversal in one transaction.
+// Either checkout sees our marker or we see its committed row. Keep the real
+// event id retryable until any subscription work has also succeeded.
+async function reverseLifetimePurchase(
+	env: Env,
+	paymentIntent: string,
+	status: "refunded" | "disputed",
+	eventId: string,
+	eventTimestamp: number
+): Promise<boolean> {
+	const db = env.DB;
+	const [purchases] = await db.batch<{ user_id: string }>([
+		db.prepare(
+			"SELECT user_id FROM stripe_lifetime_purchases WHERE payment_intent_id = ? LIMIT 1"
+		).bind(paymentIntent),
+		db.prepare(
+			`INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at)
+			 SELECT ?, ?, ? WHERE NOT EXISTS (
+				SELECT 1 FROM stripe_lifetime_purchases WHERE payment_intent_id = ?
+			 )
+			 ON CONFLICT (id) DO NOTHING`
+		).bind(`${status}:${paymentIntent}`, eventTimestamp, Date.now(), paymentIntent)
+	]);
+	const purchase = purchases?.results[0];
+	if (!purchase) {
+		return false;
+	}
+	await db.batch([
+		db.prepare(
+			"INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING"
+		).bind(eventId, eventTimestamp, Date.now()),
+		db.prepare(
+			"UPDATE stripe_lifetime_purchases SET status = ?, event_timestamp = ?, event_id = ? WHERE payment_intent_id = ? AND status = 'paid'"
+		).bind(status, eventTimestamp, eventId, paymentIntent),
+		tierRecomputeStatement(db, env, purchase.user_id)
+	]);
+	return true;
 }
 
 // Revokes a lifetime purchase we refunded. The refunds policy grants a 14-day
@@ -750,50 +805,14 @@ async function handleChargeRefunded(
 		object.payment_intent.length > 0
 			? object.payment_intent
 			: undefined;
-	// Only a full refund revokes First-Class. A partial refund (a tax
-	// correction, a goodwill gesture) leaves the purchase standing: they still
-	// bought it. `refunded` is Stripe's own flag; the amount comparison is a
-	// belt-and-braces fallback for a payload that omits it.
-	const amount = typeof object.amount === "number" ? object.amount : undefined;
-	const amountRefunded =
-		typeof object.amount_refunded === "number"
-			? object.amount_refunded
-			: undefined;
-	const fullyRefunded =
-		object.refunded === true ||
-		(amount !== undefined &&
-			amountRefunded !== undefined &&
-			amount > 0 &&
-			amountRefunded >= amount);
-	if (paymentIntent === undefined || !fullyRefunded) {
+	if (paymentIntent === undefined || !fullyRefunded(object)) {
 		await recordWebhookEvent(c.env.DB, eventId, eventTimestamp);
 		return new Response(null, { status: 200 });
 	}
 
-	const purchase = await c.env.DB.prepare(
-		"SELECT user_id FROM stripe_lifetime_purchases WHERE payment_intent_id = ? AND status = 'paid' LIMIT 1"
-	)
-		.bind(paymentIntent)
-		.first<{ user_id: string }>();
-	if (purchase === null) {
-		// A subscription invoice refund, the deleted-user backstop's own refund,
-		// or a purchase already marked refunded. Nothing to revoke.
+	if (!(await reverseLifetimePurchase(c.env, paymentIntent, "refunded", eventId, eventTimestamp))) {
 		await recordWebhookEvent(c.env.DB, eventId, eventTimestamp);
-		return new Response(null, { status: 200 });
 	}
-
-	// The status = 'paid' guard makes the write idempotent on redelivery, and
-	// the event row is inserted first in the same batch so the row's event_id
-	// FK resolves.
-	await c.env.DB.batch([
-		c.env.DB.prepare(
-			"INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING"
-		).bind(eventId, eventTimestamp, Date.now()),
-		c.env.DB.prepare(
-			"UPDATE stripe_lifetime_purchases SET status = 'refunded', event_timestamp = ?, event_id = ? WHERE payment_intent_id = ? AND status = 'paid'"
-		).bind(eventTimestamp, eventId, paymentIntent),
-		tierRecomputeStatement(c.env.DB, c.env, purchase.user_id)
-	]);
 	return new Response(null, { status: 200 });
 }
 
@@ -837,26 +856,8 @@ async function handleDisputeClosed(
 		object.payment_intent.length > 0
 			? object.payment_intent
 			: undefined;
-	const purchase =
-		paymentIntent === undefined
-			? null
-			: await c.env.DB.prepare(
-					"SELECT user_id FROM stripe_lifetime_purchases WHERE payment_intent_id = ? AND status = 'paid' LIMIT 1"
-				)
-					.bind(paymentIntent)
-					.first<{ user_id: string }>();
-	if (purchase !== null) {
-		// Same shape as handleChargeRefunded: the status = 'paid' guard keeps
-		// redelivery a no-op, and the event row goes first for the event_id FK.
-		await c.env.DB.batch([
-			c.env.DB.prepare(
-				"INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING"
-			).bind(eventId, eventTimestamp, Date.now()),
-			c.env.DB.prepare(
-				"UPDATE stripe_lifetime_purchases SET status = 'disputed', event_timestamp = ?, event_id = ? WHERE payment_intent_id = ? AND status = 'paid'"
-			).bind(eventTimestamp, eventId, paymentIntent),
-			tierRecomputeStatement(c.env.DB, c.env, purchase.user_id)
-		]);
+	if (paymentIntent !== undefined &&
+		await reverseLifetimePurchase(c.env, paymentIntent, "disputed", eventId, eventTimestamp)) {
 		return new Response(null, { status: 200 });
 	}
 
