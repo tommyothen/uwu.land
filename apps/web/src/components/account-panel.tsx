@@ -1,5 +1,3 @@
-"use client";
-
 import { useAuth } from "@clerk/react-router";
 import {
 	LAUNCH_DISCOUNT_PCT,
@@ -223,6 +221,21 @@ export function AccountPanelView({
 	const keysLeft = Math.max(0, keyLimit - activeKeys);
 	const keysAtLimit = activeKeys >= keyLimit;
 
+	function portalButton(label: string, className: string) {
+		return (
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				className={className}
+				disabled={billingPending !== null}
+				onClick={onPortal}
+			>
+				{billingPending === "portal" ? "Opening portal…" : label}
+			</Button>
+		);
+	}
+
 	return (
 		<div className="mt-6">
 			<p className="text-sm text-muted-foreground">
@@ -373,18 +386,7 @@ export function AccountPanelView({
 									<p className="text-sm text-muted-foreground">
 										View past invoices or fix a failed payment.
 									</p>
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										className="mt-2"
-										disabled={billingPending !== null}
-										onClick={onPortal}
-									>
-										{billingPending === "portal"
-											? "Opening portal…"
-											: "Billing portal"}
-									</Button>
+									{portalButton("Billing portal", "mt-2")}
 								</div>
 							) : null}
 							{upgradeDelayed ? (
@@ -402,18 +404,7 @@ export function AccountPanelView({
 						office running forever.
 					</p>
 					{me.hasBillingHistory ? (
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							className="mt-3"
-							disabled={billingPending !== null}
-							onClick={onPortal}
-						>
-							{billingPending === "portal"
-								? "Opening portal…"
-								: "Receipts & invoices"}
-						</Button>
+						portalButton("Receipts & invoices", "mt-3")
 					) : null}
 				</section>
 			) : (
@@ -423,18 +414,7 @@ export function AccountPanelView({
 							You&rsquo;re on First-Class. Thanks for keeping the post office
 							running.
 						</p>
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							className="mt-3"
-							disabled={billingPending !== null}
-							onClick={onPortal}
-						>
-							{billingPending === "portal"
-								? "Opening portal…"
-								: "Manage subscription"}
-						</Button>
+						{portalButton("Manage subscription", "mt-3")}
 					</div>
 					<div className="mt-4 sm:max-w-xs">
 						<LifetimeUpgradeCard

@@ -1,5 +1,3 @@
-"use client";
-
 import { useAuth } from "@clerk/react-router";
 import type { LinkSummary } from "@uwu/shared";
 import { useCallback, useEffect, useRef, useState } from "react";

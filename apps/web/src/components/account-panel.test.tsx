@@ -82,7 +82,6 @@ describe("AccountPanel", () => {
 		expect(
 			screen.getByText(String(TIERS.free.createPerDay))
 		).toBeInTheDocument();
-		// The First-Class column sits alongside for comparison.
 		expect(screen.getByText("$3/mo · $30 lifetime")).toBeInTheDocument();
 		expect(
 			screen.getByText(String(TIERS.pro.createPerDay))
@@ -93,25 +92,20 @@ describe("AccountPanel", () => {
 		getMeMock.mockResolvedValueOnce(freeMe());
 		render(<AccountPanel />);
 
-		// Launch badges advertising the discount, on both checkout cards.
 		expect(await screen.findAllByText("Launch offer · 25% off")).toHaveLength(
 			2
 		);
 
-		// The offer's first-1,000 condition is stated.
 		expect(screen.getByText(/first 1,000 customers/i)).toBeInTheDocument();
 
-		// Regular prices survive as struck-through references.
 		const struck = document.querySelectorAll("s");
 		const struckText = Array.from(struck).map((el) => el.textContent);
 		expect(struckText).toContain("$4");
 		expect(struckText).toContain("$40");
 
-		// Sticker prices are the launch prices.
 		expect(screen.getByText("$3")).toBeInTheDocument();
 		expect(screen.getByText("$30")).toBeInTheDocument();
 
-		// Monthly loyalty copy and the lifetime card are both present.
 		expect(screen.getByText(/lock in/i)).toBeInTheDocument();
 		expect(screen.getByText("Lifetime")).toBeInTheDocument();
 	});
@@ -130,7 +124,6 @@ describe("AccountPanel", () => {
 		expect(
 			screen.getByRole("button", { name: "Go First-Class for life, $30 once" })
 		).toBeInTheDocument();
-		// Pro users' self-service surface must not appear for free users.
 		expect(
 			screen.queryByRole("button", { name: /manage subscription/i })
 		).not.toBeInTheDocument();
@@ -365,11 +358,9 @@ describe("AccountPanel", () => {
 			</StrictMode>
 		);
 
-		// Used count for the daily window.
 		expect(await screen.findByText("14")).toBeInTheDocument();
 		// Remaining allowance: 250 - 14 = 236.
 		expect(screen.getByText(/236 left/i)).toBeInTheDocument();
-		// Active API keys used against the allowance.
 		expect(screen.getByText(/2 of 2 slots available/i)).toBeInTheDocument();
 	});
 
@@ -416,9 +407,7 @@ describe("AccountPanel", () => {
 			</StrictMode>
 		);
 
-		// The at-limit copy replaces the "N left" label.
 		expect(await screen.findByText(/limit reached/i)).toBeInTheDocument();
-		// The daily meter fills to 100% and switches to the destructive fill.
 		const meter = screen.getByRole("progressbar", { name: /links today/i });
 		const fill = meter.firstElementChild as HTMLElement;
 		expect(fill).toHaveClass("bg-destructive");
