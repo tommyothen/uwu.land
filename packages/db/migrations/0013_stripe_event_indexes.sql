@@ -1,0 +1,2 @@
+CREATE INDEX `stripe_lifetime_purchases_event_idx` ON `stripe_lifetime_purchases` (`event_id`);--> statement-breakpoint
+CREATE INDEX `stripe_subscriptions_event_idx` ON `stripe_subscriptions` (`event_id`);

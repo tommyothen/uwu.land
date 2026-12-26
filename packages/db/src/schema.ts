@@ -101,7 +101,10 @@ export const stripeSubscriptions = sqliteTable(
 			.notNull()
 			.references(() => stripeWebhookEvents.id)
 	},
-	(t) => [index("stripe_subscriptions_user_idx").on(t.userId)]
+	(t) => [
+		index("stripe_subscriptions_user_idx").on(t.userId),
+		index("stripe_subscriptions_event_idx").on(t.eventId)
+	]
 );
 
 // One-time Lifetime First-Class purchases, written only by the Stripe
@@ -129,6 +132,7 @@ export const stripeLifetimePurchases = sqliteTable(
 	},
 	(t) => [
 		index("stripe_lifetime_purchases_user_idx").on(t.userId),
+		index("stripe_lifetime_purchases_event_idx").on(t.eventId),
 		index("stripe_lifetime_purchases_payment_intent_idx").on(t.paymentIntentId)
 	]
 );

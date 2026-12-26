@@ -75,6 +75,31 @@ const insertDeletedUser = (userId: string) =>
 	`INSERT INTO deleted_users (user_id, deleted_at) VALUES ('${userId}', 1)`;
 
 describe("schema", () => {
+	it("checks both Stripe event references by index during retention", () => {
+		const sqlite = createSqlite();
+		sqlite.exec(`
+			INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at)
+			VALUES ('subscription', 1, 1), ('purchase', 1, 1), ('expired', 1, 1), ('cutoff', 1, 2);
+			${insertSubscription("subscription")};
+			${insertLifetimePurchase("purchase")};
+		`);
+
+		const purge = `DELETE FROM stripe_webhook_events WHERE processed_at < ?
+			AND NOT EXISTS (SELECT 1 FROM stripe_subscriptions WHERE event_id = stripe_webhook_events.id)
+			AND NOT EXISTS (SELECT 1 FROM stripe_lifetime_purchases WHERE event_id = stripe_webhook_events.id)`;
+		const plan = sqlite.prepare<[number], { detail: string }>(`EXPLAIN QUERY PLAN ${purge}`)
+			.all(2)
+			.map(({ detail }) => detail)
+			.join("\n");
+		for (const table of ["stripe_subscriptions", "stripe_lifetime_purchases"]) {
+			expect(plan).toContain(`SEARCH ${table} USING COVERING INDEX ${table}_event_idx (event_id=?)`);
+			expect(plan).not.toContain(`SCAN ${table}`);
+		}
+
+		expect(sqlite.prepare(`${purge} RETURNING id`).all(2)).toEqual([{ id: "expired" }]);
+		expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+	});
+
 	it("counts and lists active API keys by account without sorting", () => {
 		const sqlite = createSqlite();
 		const active = "FROM api_keys WHERE user_id = ? AND revoked_at IS NULL";

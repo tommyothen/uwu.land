@@ -92,6 +92,13 @@
       "when": 1798282349611,
       "tag": "0012_account_api_key_index",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1798283587985,
+      "tag": "0013_stripe_event_indexes",
+      "breakpoints": true
     }
   ]
 }
