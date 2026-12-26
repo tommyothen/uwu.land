@@ -65,16 +65,19 @@ export async function clerkWebhook(
 	const timestamp = isRecord(rawEvent) ? rawEvent.timestamp : null;
 	const eventId = c.req.header("svix-id") ?? null;
 	if (eventId !== null) {
-		// Mirrors the Stripe webhook: an exact Svix redelivery of an already
-		// processed event must not re-mutate (for example re-extend
-		// limited_until). Out-of-order DISTINCT events remain best-effort; we
-		// deliberately do not build per-user timestamp ordering here.
 		const replay = await c.env.DB.prepare(
-			"SELECT 1 FROM clerk_webhook_events WHERE id = ?"
+			"SELECT cleanup_pending FROM clerk_webhook_events WHERE id = ?"
 		)
 			.bind(eventId)
-			.first();
+			.first<{ cleanup_pending: number }>();
 		if (replay !== null) {
+			if (replay.cleanup_pending) {
+				const event = parseUserDeletedEvent(verified, eventId, timestamp);
+				if (event === null) {
+					return c.text("Invalid user webhook payload.", 400);
+				}
+				await finishDeletion(c.env, event);
+			}
 			return new Response(null, { status: 200 });
 		}
 	}
@@ -100,12 +103,11 @@ export async function clerkWebhook(
 	) {
 		return c.text("Unable to cancel Stripe subscriptions.", 500);
 	}
-	const emailHash = await applyUserDeletedEvent(c.env.DB, event);
-	await clearUserLimiterState(
-		c.env.ENFORCEMENT,
-		event.userId,
-		emailHash
-	);
+	if (await applyUserDeletedEvent(c.env.DB, event)) {
+		await finishDeletion(c.env, event);
+	} else {
+		return c.text("Concurrent deletion. Retry to confirm cleanup.", 503);
+	}
 	return new Response(null, { status: 200 });
 }
 
@@ -213,7 +215,7 @@ async function applyUserUpsertEvent(
 	const statements = [
 		db
 			.prepare(
-				"INSERT INTO clerk_webhook_events (id, event_timestamp, processed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING"
+				"INSERT INTO clerk_webhook_events (id, event_timestamp, processed_at) VALUES (?, ?, ?)"
 			)
 			.bind(event.eventId, event.eventTimestamp, nowMs),
 		db
@@ -244,7 +246,7 @@ async function applyUserUpsertEvent(
 				)
 		);
 	}
-	await db.batch(statements);
+	await commitEvent(db, event.eventId, statements);
 }
 
 // Fixed, public domain separator rather than a worker secret. Clerk user ids
@@ -260,27 +262,37 @@ export async function deletedOwnerHash(userId: string): Promise<string> {
 	return hashKey(`${DELETED_OWNER_HASH_PREFIX}${userId}`);
 }
 
+// A concurrent delivery can pass the replay read before the first batch
+// commits. A duplicate primary key must roll back the entire losing batch.
+async function commitEvent(db: D1Database, eventId: string, statements: D1PreparedStatement[]): Promise<boolean> {
+	try {
+		await db.batch(statements);
+		return true;
+	} catch (error) {
+		const committed = await db.prepare("SELECT 1 FROM clerk_webhook_events WHERE id = ?")
+			.bind(eventId).first();
+		if (committed === null) {
+			throw error;
+		}
+		return false;
+	}
+}
+
 async function applyUserDeletedEvent(
 	db: D1Database,
 	event: UserDeletedEvent
-): Promise<string | null> {
-	const user = await db
-		.prepare(
-			`SELECT coalesce(
-				(SELECT email_hash FROM users WHERE id = ?),
-				(SELECT email_hash FROM account_tombstones WHERE event_id = ?)
-			) AS email_hash`
-		)
-		.bind(event.userId, event.eventId)
-		.first<{ email_hash: string | null }>();
+): Promise<boolean> {
 	const nowMs = Date.now();
 	const nowSeconds = Math.floor(nowMs / 1000);
 	const statements = [
 		db
 			.prepare(
-				"INSERT INTO clerk_webhook_events (id, event_timestamp, processed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING"
+				"INSERT INTO clerk_webhook_events (id, event_timestamp, processed_at, cleanup_pending) VALUES (?, ?, ?, 1)"
 			)
 			.bind(event.eventId, event.eventTimestamp, nowMs),
+		db.prepare(
+			"INSERT INTO account_tombstones (event_id, email_hash, deleted_at) SELECT ?, email_hash, ? FROM users WHERE id = ? AND email_hash IS NOT NULL"
+		).bind(event.eventId, nowSeconds, event.userId),
 		// Links stay live but lose the raw owner. The hash keeps them groupable
 		// and purgeable without retaining the user id or anything identifying.
 		db
@@ -305,33 +317,24 @@ async function applyUserDeletedEvent(
 			)
 			.bind(event.userId, nowSeconds)
 	];
-	if (user?.email_hash != null) {
-		statements.push(
-			db
-				.prepare(
-					"INSERT INTO account_tombstones (event_id, email_hash, deleted_at) VALUES (?, ?, ?) ON CONFLICT (event_id) DO NOTHING"
-				)
-				.bind(event.eventId, user.email_hash, nowSeconds)
-		);
-	}
-	await db.batch(statements);
-	return user?.email_hash ?? null;
+	return commitEvent(db, event.eventId, statements);
 }
 
-async function clearUserLimiterState(
-	enforcement: DurableObjectNamespace<import("./enforcement").Enforcement>,
-	userId: string,
-	emailHash: string | null
-): Promise<void> {
-	const keys = new Set([`user:${userId}`]);
-	if (emailHash !== null) {
-		keys.add(`identity:${emailHash}`);
+// The account is already gone. Recover the identity from the same batch
+// that removed it, and acknowledge cleanup only after both objects succeed.
+async function finishDeletion(env: Env, event: UserDeletedEvent): Promise<void> {
+	const tombstone = await env.DB.prepare(
+		"SELECT email_hash, processed_at FROM account_tombstones JOIN clerk_webhook_events ON event_id = id WHERE event_id = ?"
+	).bind(event.eventId).first<{ email_hash: string; processed_at: number }>();
+	// A new account may already be using this email by the time Clerk retries.
+	// Keep any window charged since the original deletion.
+	if (tombstone !== null) {
+		await env.ENFORCEMENT.getByName(`identity:${tombstone.email_hash}`)
+			.clearStoredState(tombstone.processed_at);
 	}
-	await Promise.all(
-		[...keys].map(async (key) =>
-			enforcement.getByName(key).clearStoredState()
-		)
-	);
+	await env.ENFORCEMENT.getByName(`user:${event.userId}`).clearStoredState();
+	await env.DB.prepare("UPDATE clerk_webhook_events SET cleanup_pending = 0 WHERE id = ?")
+		.bind(event.eventId).run();
 }
 
 async function cancelUserSubscriptions(

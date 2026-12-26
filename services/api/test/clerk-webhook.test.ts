@@ -212,7 +212,7 @@ describe("Clerk user webhook", () => {
 		);
 		await env.ENFORCEMENT.getByName(
 			`identity:${emailHash}`
-		).limitFixedWindow(1, 60);
+		).limitFixedWindow(1, 60, Date.now() - 1000);
 		const payload = userDeletedPayload("user_deleted");
 		const stripeFetch = vi.fn<typeof fetch>(async () =>
 			Response.json({ status: "canceled" })
@@ -409,6 +409,59 @@ describe("Clerk user webhook", () => {
 				.where(eq(clerkWebhookEvents.id, "msg_raced_upsert"))
 				.all()
 		).toEqual([{ id: "msg_raced_upsert" }]);
+	});
+
+	it("rolls back a duplicate batch that passed the replay check", async () => {
+		const id = "msg_concurrent";
+		const userId = "user_concurrent";
+		const batch = env.DB.batch.bind(env.DB);
+		const spy = vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+			// The first delivery committed, then a newer email update arrived.
+			const db = drizzle(env.DB);
+			await db.insert(clerkWebhookEvents).values({ id, eventTimestamp: 100 }).run();
+			await db.insert(users).values({ id: userId, emailHash: "newer" }).run();
+			return batch(statements);
+		});
+		try {
+			const payload = userUpsertPayload("user.updated", userId, [
+				{ id: "primary", email_address: "old@example.com" }
+			], "primary");
+			expect((await sendWebhook(payload, { id })).status).toBe(200);
+			expect((await findUser(userId))?.emailHash).toBe("newer");
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it.each(["identity", "user"])("preserves later usage when %s cleanup fails", async (failedKey) => {
+		const userId = `user_retry_cleanup_${failedKey}`;
+		const emailHash = await emailIdentityHash(`retry-${failedKey}@example.com`);
+		await drizzle(env.DB).insert(users).values({ id: userId, emailHash }).run();
+		const identity = env.ENFORCEMENT.getByName(`identity:${emailHash}`);
+		await identity.limitFixedWindow(2, 60, Date.now() - 1000);
+		const payload = userDeletedPayload(userId);
+		const id = "msg_retry_cleanup";
+		const broken = new Proxy(env.ENFORCEMENT, {
+			get(target, property) {
+				if (property === "getByName") {
+					return (key: string) => {
+						if (key.startsWith(`${failedKey}:`)) throw new Error("limiter unavailable");
+						return target.getByName(key);
+					};
+				}
+				return Reflect.get(target, property, target);
+			}
+		});
+		const failed = await sendWebhook(payload, { id, envOverride: { ENFORCEMENT: broken } });
+		expect(failed.status).toBe(500);
+		expect(await findUser(userId)).toBeUndefined();
+		const previous = failedKey === "identity" ? 1 : 0;
+		expect((await identity.fixedWindowUsage())?.count ?? 0).toBe(previous);
+		expect((await identity.limitFixedWindow(2, 60)).allowed).toBe(true);
+		expect((await sendWebhook(payload, { id })).status).toBe(200);
+		expect((await identity.fixedWindowUsage())?.count).toBe(previous + 1);
+		expect((await sendWebhook(payload, { id })).status).toBe(200);
+		expect((await identity.fixedWindowUsage())?.count).toBe(previous + 1);
 	});
 
 	it("ignores an exact user.created redelivery instead of re-extending limited_until", async () => {

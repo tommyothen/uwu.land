@@ -90,6 +90,10 @@ export class Enforcement extends DurableObject<Cloudflare.Env> {
 			next.count,
 			next.resetAt
 		);
+		// Re-registration can add usage to an existing window before Clerk retries.
+		if (this.ctx.id.name?.startsWith("identity:")) {
+			this.ctx.storage.kv.put("lastUsage", now);
+		}
 		// Incrementing a live window leaves its expiry unchanged.
 		if (current === null || current.resetAt !== this.#scheduledAlarm) {
 			await this.scheduleCleanup(now);
@@ -148,7 +152,10 @@ export class Enforcement extends DurableObject<Cloudflare.Env> {
 			: false;
 	}
 
-	async clearStoredState(): Promise<void> {
+	async clearStoredState(usedBefore?: number): Promise<void> {
+		if (usedBefore !== undefined && (this.ctx.storage.kv.get<number>("lastUsage") ?? 0) >= usedBefore) {
+			return;
+		}
 		await this.ctx.storage.deleteAll();
 		this.schemaReady = false;
 		this.#scheduledAlarm = null;

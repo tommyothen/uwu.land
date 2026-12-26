@@ -1,0 +1,1 @@
+ALTER TABLE `clerk_webhook_events` ADD `cleanup_pending` integer DEFAULT false NOT NULL;
