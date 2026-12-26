@@ -47,6 +47,21 @@ afterEach(() => {
 });
 
 describe("LinkTable", () => {
+	it("skips the list request if unmounted while waiting for a token", async () => {
+		let resolveToken!: (token: string) => void;
+		const token = new Promise<string>((resolve) => {
+			resolveToken = resolve;
+		});
+		mockGetToken.mockReturnValueOnce(token);
+
+		const { unmount } = render(<LinkTable />);
+		unmount();
+		resolveToken("tok");
+		await token;
+
+		expect(listLinksMock).not.toHaveBeenCalled();
+	});
+
 	it("renders rows from the API", async () => {
 		listLinksMock.mockResolvedValueOnce({ links: [rowA, rowB] });
 		render(<LinkTable />);

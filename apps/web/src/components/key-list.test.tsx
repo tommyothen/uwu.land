@@ -39,6 +39,21 @@ afterEach(() => {
 });
 
 describe("KeyList", () => {
+	it("skips the list request if unmounted while waiting for a token", async () => {
+		let resolveToken!: (token: string) => void;
+		const token = new Promise<string>((resolve) => {
+			resolveToken = resolve;
+		});
+		mockGetToken.mockReturnValueOnce(token);
+
+		const { unmount } = render(<KeyList />);
+		unmount();
+		resolveToken("tok");
+		await token;
+
+		expect(listKeysMock).not.toHaveBeenCalled();
+	});
+
 	it("renders keys with prefix and never-used state", async () => {
 		listKeysMock.mockResolvedValueOnce({ keys: [keyRow] });
 		render(<KeyList />);
