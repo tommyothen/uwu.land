@@ -1,5 +1,3 @@
-"use client";
-
 import type { CreateLinkResponse } from "@uwu/shared";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -84,6 +82,18 @@ function toPostalError(error: unknown): PostalError {
 				tone: "ink",
 				message: COPY.rateLimited,
 				retryAfter: retryAfterFrom(error)
+			};
+		}
+		if (error.code === "forbidden") {
+			// The API distinguishes account-only destinations from suspended accounts.
+			return { stamp: "RETURN TO SENDER", tone: "red", message: error.message, retryAfter: null };
+		}
+		if (error.code === "keyless_rate_limited") {
+			return {
+				stamp: "MAILBOX FULL",
+				tone: "ink",
+				message: "You've reached today's limit without a session. Refresh and sign in again.",
+				retryAfter: null
 			};
 		}
 		if (error.code === "invalid_body") {
