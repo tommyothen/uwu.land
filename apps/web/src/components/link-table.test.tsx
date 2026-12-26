@@ -90,6 +90,19 @@ describe("LinkTable", () => {
 		).not.toBeInTheDocument();
 	});
 
+	it("explains a missing session when loading more links", async () => {
+		listLinksMock.mockResolvedValueOnce({ links: [rowA], cursor: "next" });
+		const user = userEvent.setup();
+		render(<LinkTable />);
+		const more = await screen.findByRole("button", { name: /load more/i });
+		mockGetToken.mockResolvedValueOnce(null);
+		await user.click(more);
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(/session expired/i);
+		expect(more).toBeEnabled();
+		expect(listLinksMock).toHaveBeenCalledTimes(1);
+	});
+
 	it("deletes a row after inline confirm", async () => {
 		listLinksMock.mockResolvedValueOnce({ links: [rowA] });
 		deleteLinkMock.mockResolvedValueOnce(undefined);

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createLink } from "@/lib/api";
-import { friendlyError } from "@/lib/errors";
+import { friendlyError, SESSION_EXPIRED } from "@/lib/errors";
 
 export function LinkCreate({
 	onCreated
@@ -31,6 +31,7 @@ export function LinkCreate({
 		try {
 			const token = await getToken();
 			if (token === null) {
+				setError(SESSION_EXPIRED);
 				return;
 			}
 			const trimmedSlug = slug.trim();

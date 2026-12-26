@@ -2,13 +2,13 @@ import { type ClientApiError, UwuApiError } from "./api";
 
 /** Friendly copy for stable API error codes; the rest show the API's message. */
 const ERROR_COPY: Partial<Record<ClientApiError["code"], string>> = {
-	rate_limited:
-		"Daily anonymous limit reached. Try again tomorrow, or sign up for more.",
+	rate_limited: "Too many requests. Please try again later.",
 	slug_taken: "That slug is already taken. Try another one.",
 	slug_reserved: "That slug is reserved and can't be used.",
 	url_banned: "That destination isn't allowed on uwu.land.",
-	invalid_body: "That doesn't look like a valid URL or slug.",
-	key_limit: "You've reached your API key limit for this plan.",
+	invalid_body: "Check your input and try again.",
+	key_limit:
+		"You've reached your API key limit for this plan. Revoke an existing key to create a new one.",
 	already_subscribed: "You're already on First-Class.",
 	billing_unavailable: "Billing is temporarily unavailable. Please try again.",
 	forbidden: "You don't have permission to do that.",

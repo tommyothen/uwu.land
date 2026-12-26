@@ -489,15 +489,15 @@ export function AccountPanel() {
 		const shouldPollForUpgrade =
 			new URLSearchParams(window.location.search).get("upgraded") === "1";
 		(async () => {
-			const token = await getToken();
-			if (token === null) {
-				if (!cancelled) {
-					setError(SESSION_EXPIRED);
-				}
-				return;
-			}
-			const startedAt = Date.now();
 			try {
+				const token = await getToken();
+				if (token === null) {
+					if (!cancelled) {
+						setError(SESSION_EXPIRED);
+					}
+					return;
+				}
+				const startedAt = Date.now();
 				while (!cancelled) {
 					const response = await getMe(token);
 					if (cancelled) {

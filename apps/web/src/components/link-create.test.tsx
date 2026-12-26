@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLink, UwuApiError } from "@/lib/api";
 import { LinkCreate } from "./link-create";
 
+const mockGetToken = vi.fn<() => Promise<string | null>>(async () => "tok");
+
 vi.mock("@clerk/react-router", () => ({
-	useAuth: () => ({ isLoaded: true, isSignedIn: true, getToken: async () => "tok" })
+	useAuth: () => ({ isLoaded: true, isSignedIn: true, getToken: mockGetToken })
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -23,6 +25,18 @@ afterEach(() => {
 });
 
 describe("LinkCreate", () => {
+	it("keeps the destination and explains an expired session", async () => {
+		mockGetToken.mockResolvedValueOnce(null);
+		const user = userEvent.setup();
+		render(<LinkCreate onCreated={vi.fn()} />);
+		await user.type(screen.getByLabelText(/url/i), "https://example.com");
+		await user.click(screen.getByRole("button", { name: /create/i }));
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(/session expired/i);
+		expect(screen.getByLabelText(/url/i)).toHaveValue("https://example.com");
+		expect(createLinkMock).not.toHaveBeenCalled();
+	});
+
 	it("creates with a custom slug and reports the new link", async () => {
 		createLinkMock.mockResolvedValueOnce({
 			slug: "mine",

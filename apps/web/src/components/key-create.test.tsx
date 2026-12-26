@@ -1,6 +1,5 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { TIERS } from "@uwu/shared";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createKey, UwuApiError } from "@/lib/api";
@@ -64,7 +63,7 @@ describe("KeyCreate", () => {
 		);
 	});
 
-	it("renders tier-aware copy for key_limit", async () => {
+	it("suggests revoking a key without assuming a free plan", async () => {
 		createKeyMock.mockRejectedValueOnce(
 			new UwuApiError({
 				status: 409,
@@ -83,6 +82,7 @@ describe("KeyCreate", () => {
 		await user.click(screen.getByRole("button", { name: /create/i }));
 
 		const alert = await screen.findByRole("alert");
-		expect(alert.textContent).toContain(String(TIERS.free.apiKeys));
+		expect(alert).toHaveTextContent(/revoke an existing key/i);
+		expect(alert).not.toHaveTextContent(/free plan/i);
 	});
 });

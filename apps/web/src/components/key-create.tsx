@@ -1,17 +1,12 @@
 import { useAuth } from "@clerk/react-router";
-import { type CreateKeyResponse, TIERS } from "@uwu/shared";
+import type { CreateKeyResponse } from "@uwu/shared";
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { createKey, UwuApiError } from "@/lib/api";
-import { friendlyError } from "@/lib/errors";
-
-const FREE_API_KEYS: number = TIERS.free.apiKeys;
-const KEY_LIMIT_COPY = `The free plan includes ${FREE_API_KEYS} API ${
-	FREE_API_KEYS === 1 ? "key" : "keys"
-}. Revoke an existing key to create a new one.`;
+import { createKey } from "@/lib/api";
+import { friendlyError, SESSION_EXPIRED } from "@/lib/errors";
 
 export function KeyCreate({
 	onCreated
@@ -36,6 +31,7 @@ export function KeyCreate({
 		try {
 			const token = await getToken();
 			if (token === null) {
+				setError(SESSION_EXPIRED);
 				return;
 			}
 			const key = await createKey({ name: name.trim() }, token);
@@ -43,11 +39,7 @@ export function KeyCreate({
 			setCopied(false);
 			setName("");
 		} catch (err) {
-			if (err instanceof UwuApiError && err.code === "key_limit") {
-				setError(KEY_LIMIT_COPY);
-			} else {
-				setError(friendlyError(err));
-			}
+			setError(friendlyError(err));
 		} finally {
 			setPending(false);
 		}
