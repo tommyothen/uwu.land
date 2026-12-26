@@ -1,5 +1,5 @@
 import { links } from "@uwu/db/schema";
-import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { isBannedHostname, isBannedPath } from "./banned";
 import { canonicalHostname } from "./normalize";
@@ -103,55 +103,47 @@ export async function reconcilePendingLinks(env: Pick<Env, "DB" | "ENFORCEMENT">
 	}
 }
 
-// D1 caps a statement at 100 bound parameters; two go on the lifecycle states.
-const PARAMETER_BATCH = 90;
-const LIVE_STATES = ["active", "pending_publish"] as const;
+const SWEEP_PAGE_SIZE = 720;
+// D1 caps a statement at 100 bound parameters: two per link, two for the states.
+const UPDATE_BATCH_SIZE = 45;
 
 /**
  * Hands every live link whose host is one of `domains`, or a subdomain of one,
  * to the reconciler by marking it `pending_delete`. Used when a domain is
  * banned, so links created before the ban stop redirecting on the next cron
- * pass. instr() only narrows the scan; the parsed hostname decides. Not LIKE:
- * D1 refuses LIKE patterns over 50 bytes, and feed hosts run longer. Returns
- * how many rows were marked.
+ * pass. Returns how many rows were marked.
  */
 export async function markDomainLinksForDeletion(db: D1Database, domains: readonly string[]): Promise<number> {
+	if (domains.length === 0) return 0;
+	const banned = new Set(domains);
 	const orm = drizzle(db);
-	// Keyed by slug, since a row can match domains from two batches.
-	const matches = new Map<string, string>();
-	for (const batch of chunks(domains, PARAMETER_BATCH)) {
-		const rows = await orm.select({ slug: links.slug, url: links.url }).from(links)
-			.where(and(
-				inArray(links.lifecycleState, LIVE_STATES),
-				or(...batch.map((domain) => sql`instr(lower(${links.url}), ${domain}) > 0`))
-			)).all();
-		for (const row of rows) {
-			if (batch.some((domain) => urlIsUnderDomain(row.url, domain))) matches.set(row.slug, row.url);
-		}
-	}
-	// Each update matches the URL that was selected as well as the slug: a slug
-	// freed and reused between the two phases now points somewhere else, and
-	// must not be marked. Two parameters per pair.
 	let marked = 0;
-	for (const batch of chunks([...matches], PARAMETER_BATCH / 2)) {
-		const result = await orm.update(links).set({ lifecycleState: "pending_delete" })
-			.where(and(
-				inArray(links.lifecycleState, LIVE_STATES),
-				or(...batch.map(([slug, url]) => and(eq(links.slug, slug), eq(links.url, url))))
-			)).run();
-		marked += result.meta.changes;
+	let cursor = "";
+	for (;;) {
+		// Only the update checks the state: filtering here too would let SQLite pick
+		// the lifecycle index and sort every live link for each page.
+		const page = await orm.select({ slug: links.slug, url: links.url }).from(links)
+			.where(gt(links.slug, cursor)).orderBy(asc(links.slug)).limit(SWEEP_PAGE_SIZE).all();
+		const matches = page.filter(({ url }) => hasBannedHost(url, banned));
+		for (let index = 0; index < matches.length; index += UPDATE_BATCH_SIZE) {
+			// Matches the URL as well as the slug: a slug freed and reused since the
+			// read now points somewhere else, and must not be marked.
+			const result = await orm.update(links).set({ lifecycleState: "pending_delete" })
+				.where(and(
+					inArray(links.lifecycleState, ["active", "pending_publish"]),
+					or(...matches.slice(index, index + UPDATE_BATCH_SIZE)
+						.map(({ slug, url }) => and(eq(links.slug, slug), eq(links.url, url))))
+				)).run();
+			marked += result.meta.changes;
+		}
+		const last = page.at(-1);
+		if (last === undefined || page.length < SWEEP_PAGE_SIZE) return marked;
+		cursor = last.slug;
 	}
-	return marked;
 }
 
-function urlIsUnderDomain(url: string, domain: string): boolean {
+function hasBannedHost(url: string, banned: ReadonlySet<string>): boolean {
 	if (!URL.canParse(url)) return false;
-	const hostname = canonicalHostname(new URL(url).hostname);
-	return hostname === domain || hostname.endsWith(`.${domain}`);
-}
-
-function chunks<T>(items: readonly T[], size: number): T[][] {
-	const result: T[][] = [];
-	for (let index = 0; index < items.length; index += size) result.push(items.slice(index, index + size));
-	return result;
+	const labels = canonicalHostname(new URL(url).hostname).split(".");
+	return labels.some((_label, index) => banned.has(labels.slice(index).join(".")));
 }
