@@ -133,6 +133,64 @@ describe("link reconciliation", () => {
 		});
 	});
 
+	it("shares one fresh read for deletes queued during publication", async () => {
+		const slug = "queue-delete";
+		const stub = env.ENFORCEMENT.getByName(`link:${slug}`);
+		const db = drizzle(env.DB);
+		await db.insert(links).values({ slug, url: "https://example.com", source: "web-anon", lifecycleState: "pending_publish" }).run();
+		const published = barrier();
+		const release = barrier();
+		const read = reconciliation.reconcileLinkState;
+		const spy = vi.spyOn(reconciliation, "reconcileLinkState")
+			.mockImplementationOnce(async (...args) => {
+				const result = await read(...args);
+				published.resolve();
+				await release.promise;
+				return result;
+			});
+		try {
+			const publication = stub.reconcileLink(slug);
+			await runInDurableObject(stub, () => published.promise);
+			await env.ENFORCEMENT.getByName("link:independent").reconcileLink("independent");
+			await db.update(links).set({ lifecycleState: "pending_delete" }).where(eq(links.slug, slug)).run();
+			const queued = Array.from({ length: 8 }, () => stub.reconcileLink(slug));
+			// RPCs on one stub arrive in order. Release only after the burst is queued.
+			await runInDurableObject(stub, () => {
+				expect(spy.mock.calls.map(([, key]) => key)).toEqual([slug, "independent"]);
+				release.resolve();
+			});
+			await Promise.all([publication, ...queued]);
+			expect(spy.mock.calls.map(([, key]) => key)).toEqual([slug, "independent", slug]);
+			expect(await env.UWU.get(slug)).toBeNull();
+			expect(await db.select().from(links).where(eq(links.slug, slug)).get()).toBeUndefined();
+		} finally {
+			await runInDurableObject(stub, () => release.resolve());
+			spy.mockRestore();
+		}
+	});
+
+	it("retries a dropped queued write once for the remaining callers", async () => {
+		const slug = "queue-retry";
+		await drizzle(env.DB).insert(links).values({ slug, url: "https://example.com", source: "web-anon", lifecycleState: "pending_publish" }).run();
+		await runInDurableObject(env.ENFORCEMENT.getByName(`link:${slug}`), async (instance) => {
+			const read = reconciliation.reconcileLinkState;
+			const spy = vi.spyOn(reconciliation, "reconcileLinkState")
+				.mockImplementationOnce((storage, key) => read({
+					...storage,
+					UWU: failMutation(storage.UWU, { at: 1, count: 0 }, async () => {})
+				}, key));
+			try {
+				const results = await Promise.allSettled(Array.from({ length: 8 }, () => instance.reconcileLink(slug)));
+				expect(results[0]).toMatchObject({ status: "rejected", reason: new Error("injected KV failure 1") });
+				expect(results.slice(1).every((result) => result.status === "fulfilled")).toBe(true);
+				expect(spy).toHaveBeenCalledTimes(2);
+				expect(await row(slug)).toMatchObject({ lifecycleState: "active", reconcileAttempts: 1 });
+			} finally {
+				spy.mockRestore();
+			}
+		});
+	});
+
 	// Publication makes two KV mutations: the slug and the urlmap entry.
 	for (const boundary of [1, 2]) {
 		it(`replays publication after KV mutation ${boundary} fails`, async () => {

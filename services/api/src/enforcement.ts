@@ -12,14 +12,32 @@ export interface AbusePolicy {
 export class Enforcement extends DurableObject<Cloudflare.Env> {
 	// A cold instance must check storage. Only this object creates or deletes its tables.
 	private schemaReady: boolean | undefined;
-	#linkQueue: Promise<void> = Promise.resolve();
+	#linkQueue: Promise<unknown> = Promise.resolve();
+	#queuedLink?: {
+		slug: string;
+		tail: ReturnType<typeof reconcileLinkState>;
+	};
 
 	/** Dedicated link:<slug> objects serialise KV work while D1 retains retry state. */
-	async reconcileLink(slug: string): Promise<void> {
-		const operation = this.#linkQueue.then(() => reconcileLinkState(this.env, slug));
-		// One failed operation must not prevent the next request or cron retry.
+	async reconcileLink(slug: string) {
+		let batch = this.#queuedLink;
+		if (batch?.slug === slug) {
+			// Pass success through, but give each waiter its own turn after a failure.
+			batch.tail = batch.tail.catch(() => reconcileLinkState(this.env, slug));
+		} else {
+			batch = {
+				slug,
+				tail: this.#linkQueue.then(() => {
+					// Close the batch before reading D1. Later calls may follow a delete.
+					if (this.#queuedLink === batch) this.#queuedLink = undefined;
+					return reconcileLinkState(this.env, slug);
+				})
+			};
+			this.#queuedLink = batch;
+		}
+		const operation = batch.tail;
 		this.#linkQueue = operation.catch(() => {});
-		await operation;
+		return operation;
 	}
 
 	// The alarm target already written to durable storage, so a fixed window's
