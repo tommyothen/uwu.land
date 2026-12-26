@@ -24,9 +24,7 @@ scheduled (cron) handler, and the `Enforcement` Durable Object export.
 | Abuse control | `abuse.ts`, `banned.ts`, `ban-sync.ts`, `ban-feeds.ts`, `rate-limit.ts`, `enforcement.ts` (Durable Object) |
 | Plumbing | `errors.ts`, `request-utils.ts`, `env.d.ts` |
 
-Redirects stay KV-only for latency, so D1 is the metadata and abuse plane. Clicks
-are counted with eventual consistency and materialized in bounded batches on the
-five-minute cron.
+Redirects read the destination from KV. D1 holds link metadata and abuse records.
 
 ## Bindings
 
@@ -53,7 +51,8 @@ most 10 per IP per slug a minute). The object writes the exact total to
 state, so only recently clicked links hold any.
 
 Cron triggers: `*/5 * * * *` reconciles links and drains legacy CLICKS counters;
-`0 6 * * *` refreshes the ban list.
+`0 6 * * *` refreshes the ban list, prunes expired account tombstones and webhook
+replay records, and checks for subscriptions left behind by deleted accounts.
 
 The ban refresh pulls each feed in `src/ban-feeds.ts` (grabify IP loggers, and
 URLhaus malware domains via malware-filter) and only ever adds `banned:` keys,
@@ -65,7 +64,8 @@ afterwards either way.
 ## Config, vars, and secrets
 
 Non-secret `vars` live in `wrangler.jsonc`: `CLERK_ISSUER`,
-`STRIPE_PRICE_ID_MONTHLY`, `STRIPE_PRICE_ID_YEARLY`.
+`STRIPE_PRICE_ID_MONTHLY`, `STRIPE_PRICE_ID_YEARLY`, `STRIPE_PRICE_ID_LIFETIME`,
+`STRIPE_PRICE_ID_LIFETIME_LAUNCH` and `STRIPE_LAUNCH_COUPON_ID`.
 
 Secrets never go in `vars`. Set them with `wrangler secret put`:
 
@@ -77,7 +77,7 @@ Secrets never go in `vars`. Set them with `wrangler secret put`:
 | `TURNSTILE_SECRET_KEY` | Turnstile siteverify for anonymous creates that send a token (token-less creates get the keyless 3 a day either way). Unset skips the check with a warning; use the always-pass test secret `1x0000000000000000000000000000000AA` locally |
 
 Locally these go in `services/api/.dev.vars`, which wrangler reads and the web app
-ignores. See `.env.local.example` for the shape.
+ignores. See [local development](../../README.md#local-development) for an example.
 
 ## Local development
 
@@ -124,8 +124,7 @@ Migrations live in `packages/db/migrations` (referenced via `migrations_dir`).
 ## Maintenance scripts
 
 Run these from `services/api`; they operate on remote production infrastructure.
-The [root README](../../README.md#maintenance) has the full list: `pnpm ban`,
-`pnpm unban`, `pnpm banned`, `pnpm abuse:top`, `pnpm purge:domain`.
+The [package scripts](package.json) list the available commands.
 
 Ban feeds:
 

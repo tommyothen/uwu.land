@@ -19,7 +19,7 @@ client with Clerk session JWTs and holds no data of its own. See the
 | `app/routes/` | Route modules |
 | `src/components/` | UI: `shorten-box`, `link-table`, `link-create`, `key-*`, `account-panel`, `site-header`, `postal/`, `ui/` (shadcn primitives) |
 | `src/lib/` | `api.ts` (typed `/api/v1` client), `errors.ts`, `qr-stamp-loader.ts`, `cloud-paths.ts`, `utils.ts` |
-| `src/app/docs/` | API docs content |
+| `app/routes/docs.tsx` | API docs content |
 
 ### Routes
 
