@@ -1,10 +1,11 @@
 import { env } from "cloudflare:test";
 import { links } from "@uwu/db/schema";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BAN_FEEDS, type FeedSource } from "../src/ban-feeds";
 import { syncBannedDomains } from "../src/ban-sync";
-import { reconcilePendingLinks } from "../src/link-reconciliation";
+import { markDomainLinksForDeletion, reconcilePendingLinks } from "../src/link-reconciliation";
 import type { Env } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
 import { clearKv } from "./helpers/kv";
@@ -278,16 +279,52 @@ describe("banned-domain sync", () => {
 		expect(await env.UWU.get("lookalike")).toBe(seeded.lookalike);
 	});
 
-	it("sweeps a banned host longer than D1's 50 byte LIKE pattern limit", async () => {
-		const host = "a-very-long-malware-download-host.eastus.cloudapp.example.com";
-		await drizzle(env.DB)
-			.insert(links)
-			.values({ slug: "long", url: `https://${host}/payload`, source: "web-anon", urlHash: "hash-long" })
-			.run();
+	it("finds banned hosts however the URL is spelled, and nothing else", async () => {
+		const banned = [
+			"https://a.b.c.d.EVIL.example:8443/x",
+			"https://user:pass@evil.example/",
+			"https://%65vil.example/",
+			"https://0x7f0000ff/",
+			"https://2130706687/"
+		];
+		const safe = ["https://evil.example@safe.example/", "https://127.0.0.25/", "invalid evil.example"];
+		await drizzle(env.DB).insert(links).values([...banned, ...safe].map((url, index) => ({
+			slug: `s${index}`, url, source: "api" as const
+		}))).run();
 
-		const result = await syncBannedDomains({ UWU: env.UWU, DB: env.DB }, sourceOf([host]));
+		expect(await markDomainLinksForDeletion(env.DB, ["evil.example", "127.0.0.255"])).toBe(banned.length);
+		expect(await drizzle(env.DB).select({ url: links.url }).from(links)
+			.where(eq(links.lifecycleState, "active")).orderBy(links.slug).all()
+		).toEqual(safe.map((url) => ({ url })));
+	});
 
-		expect(result.swept).toBe(1);
+	it("sweeps every page and counts overlapping bans once", async () => {
+		await env.DB.prepare(
+			`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM ids WHERE i < 800)
+			 INSERT INTO links (slug, url, source, created_at, lifecycle_state)
+			 SELECT 'link' || i, 'https://www.evil.example/' || i, 'api', 0, 'pending_publish' FROM ids`
+		).run();
+		const bans = ["evil.example", "www.evil.example"];
+		expect(await markDomainLinksForDeletion(env.DB, bans)).toBe(800);
+		expect(await markDomainLinksForDeletion(env.DB, bans)).toBe(0);
+	});
+
+	it("leaves a slug alone when it is reused between the read and the update", async () => {
+		await drizzle(env.DB).insert(links).values({ slug: "reused", url: "https://evil.example/", source: "api" }).run();
+		const db = new Proxy(env.DB, {
+			get(target, property) {
+				if (property !== "prepare") return Reflect.get(target, property, target);
+				return (query: string) => {
+					const statement = target.prepare(query);
+					if (!query.startsWith("update")) return statement;
+					return { bind: (...values: unknown[]) => ({ run: async () => {
+						await target.prepare("UPDATE links SET url = 'https://safe.example/'").run();
+						return statement.bind(...values).run();
+					} }) };
+				};
+			}
+		});
+		expect(await markDomainLinksForDeletion(db, ["evil.example"])).toBe(0);
 	});
 
 	it("sweeps manual bans too, so a link that beat a stale KV read still comes down", async () => {
