@@ -180,11 +180,11 @@ export async function stripeWebhook(
 			customerId: parsed.customerId
 		});
 	}
-	// Customer ownership overrides conflicting checkout metadata. Without metadata,
-	// retain the subscription owner fallback for subscriptions created outside Checkout.
-	const userId = conflictingCustomer
-		? existingCustomer.user_id
-		: (validMetadataUserId ?? existing?.user_id ?? existingCustomer?.user_id);
+	// A second customer for the same account can have no mapping. In that
+	// case the tracked owner must still win over stale checkout metadata.
+	const userId = validMetadataUserId === undefined
+		? existing?.user_id ?? existingCustomer?.user_id
+		: existingCustomer?.user_id ?? existing?.user_id ?? validMetadataUserId;
 	if (userId === undefined) {
 		// Nothing links this subscription to an account. For anything other than
 		// a cancellation that means money is moving with no entitlement behind

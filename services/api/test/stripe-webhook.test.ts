@@ -518,6 +518,30 @@ describe("Stripe subscription webhook", () => {
 		expect((await findSubscription("sub_portal"))?.userId).toBe("user_portal");
 	});
 
+	it("keeps a second customer's tracked subscription when metadata names a deleted user", async () => {
+		for (const customerId of ["cus_first", "cus_second"]) {
+			await sendWebhook(payload("customer.subscription.created", "active", {
+				customerId, subscriptionId: `sub_${customerId}`
+			}));
+		}
+		await drizzle(env.DB).insert(deletedUsers).values({
+			userId: "user_gone", deletedAt: new Date()
+		}).run();
+		const stripeFetch = vi.fn<typeof fetch>();
+		const response = await sendInjectedWebhook(
+			payload("customer.subscription.updated", "past_due", {
+				subscriptionId: "sub_cus_second", customerId: "cus_second",
+				userId: "user_gone", eventTimestamp: 200
+			}),
+			{ stripeFetch }
+		);
+		expect(response.status).toBe(200);
+		expect(stripeFetch).not.toHaveBeenCalled();
+		expect(await findSubscription("sub_cus_second")).toMatchObject({
+			userId: "user_test", status: "past_due"
+		});
+	});
+
 	it("prefers the tracked subscription owner over the customer mapping", async () => {
 		// Without metadata, retain the existing subscription owner fallback.
 		await drizzle(env.DB).insert(users).values({ id: "user_first" }).run();
