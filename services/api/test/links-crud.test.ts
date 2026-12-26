@@ -3,58 +3,36 @@ import {
 	env,
 	waitOnExecutionContext
 } from "cloudflare:test";
-import { apiKeys, links, slugTombstones, users } from "@uwu/db/schema";
+import { links, slugTombstones, users } from "@uwu/db/schema";
 import type { ListLinksResponse } from "@uwu/shared";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { hashKey } from "../src/keys";
 import { markDomainLinksForDeletion, reconcilePendingLinks } from "../src/link-reconciliation";
 import type { Env } from "../src/worker";
 import { createWorker } from "../src/worker";
 import { observeD1, resetD1 } from "./helpers/d1";
 import { createJwt, testIssuer } from "./helpers/jwt";
 import { clearKv } from "./helpers/kv";
+import { seedKeyForUser } from "./helpers/link-keys";
 import { type TestFetch, workerFetch } from "./helpers/worker";
 
-async function seedApiKey({
-	userId = "user_owner",
-	tier = "free",
-	keyId = "key_owner",
-	secret = "uwu_owner0000000000000000000000"
-}: {
-	userId?: string;
-	tier?: "free" | "pro";
-	keyId?: string;
-	secret?: string;
-} = {}): Promise<string> {
-	const db = drizzle(env.DB);
-	await db.insert(users).values({ id: userId, tier }).run();
-	await db.insert(apiKeys)
-		.values({
-			id: keyId,
-			userId,
-			name: "Test key",
-			keyHash: await hashKey(secret),
-			displayPrefix: secret.slice(0, 12)
-		})
-		.run();
-	return secret;
+function seedApiKey(tier: "free" | "pro" = "free") {
+	return seedKeyForUser({
+		userId: "user_owner",
+		keyId: "key_owner",
+		secret: "uwu_owner0000000000000000000000",
+		tier
+	});
 }
 
-function jsonRequest(
-	path: string,
-	body: unknown,
-	secret?: string,
-	method = "POST"
-): Request {
-	const headers = new Headers({ "content-type": "application/json" });
-	if (secret !== undefined) {
-		headers.set("authorization", `Bearer ${secret}`);
-	}
+function jsonRequest(path: string, body: unknown, secret: string): Request {
 	return new Request(`https://uwu.land${path}`, {
-		method,
-		headers,
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			authorization: `Bearer ${secret}`
+		},
 		body: JSON.stringify(body)
 	});
 }
@@ -107,7 +85,7 @@ describe("owned links CRUD", () => {
 	});
 
 	it("creates an owned custom slug with external_ref and writes through to KV", async () => {
-		const secret = await seedApiKey({ tier: "pro" });
+		const secret = await seedApiKey("pro");
 		const ctx = createExecutionContext();
 
 		const response = await workerFetch(
@@ -323,7 +301,8 @@ describe("owned links CRUD", () => {
 
 	it("gets owned link detail and rejects wrong owners", async () => {
 		const ownerSecret = await seedApiKey();
-		const otherSecret = await seedApiKey({
+		const otherSecret = await seedKeyForUser({
+			tier: "free",
 			userId: "user_other",
 			keyId: "key_other",
 			secret: "uwu_other0000000000000000000000"
@@ -411,7 +390,8 @@ describe("owned links CRUD", () => {
 
 	it("tombstones deleted slugs so nobody, the owner included, can claim them again", async () => {
 		const ownerSecret = await seedApiKey();
-		const otherSecret = await seedApiKey({
+		const otherSecret = await seedKeyForUser({
+			tier: "free",
 			userId: "user_other",
 			keyId: "key_other",
 			secret: "uwu_other0000000000000000000000"
@@ -589,7 +569,7 @@ describe("owned links CRUD", () => {
 	});
 
 	it("returns the authenticated user tier and limits from /me", async () => {
-		const secret = await seedApiKey({ tier: "pro" });
+		const secret = await seedApiKey("pro");
 
 		const response = await workerFetch(
 			authedRequest("/api/v1/me", secret),

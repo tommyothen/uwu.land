@@ -5,11 +5,12 @@ import { linkStats } from "../src/links";
 import type { Env } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
 
+const app = new Hono<{ Bindings: Env }>().get("/stats/:slug", linkStats);
+
 // Stats read the click counter, which seeds itself from D1.
 beforeAll(() => resetD1(env.DB));
 
 it("limits public stats, including missing slugs, to 60 requests per IP", async () => {
-	const app = new Hono<{ Bindings: Env }>().get("/stats/:slug", linkStats);
 	await env.UWU.put("stats-test", "https://example.com");
 	const request = (ip: string, slug = "stats-test") => app.fetch(new Request(`https://uwu.land/stats/${slug}`, {
 		cf: {}, headers: { "CF-Connecting-IP": ip }
@@ -24,7 +25,6 @@ it("limits public stats, including missing slugs, to 60 requests per IP", async 
 });
 
 it("shares the stats quota across spoofed direct-request IPs", async () => {
-	const app = new Hono<{ Bindings: Env }>().get("/stats/:slug", linkStats);
 	for (let i = 0; i < 61; i++) {
 		const response = await app.fetch(new Request("https://uwu.land/stats/missing", {
 			headers: { "CF-Connecting-IP": `192.0.2.${i}` }
@@ -34,7 +34,6 @@ it("shares the stats quota across spoofed direct-request IPs", async () => {
 });
 
 it("reports the live counter total, including hits not yet flushed to D1", async () => {
-	const app = new Hono<{ Bindings: Env }>().get("/stats/:slug", linkStats);
 	await env.UWU.put("stats-live", "https://example.com");
 	await env.CLICKS.put("stats-live", "4");
 	await env.CLICK_COUNTER.getByName("stats-live").increment("stats-live");

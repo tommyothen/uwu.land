@@ -124,10 +124,12 @@ describe("link reconciliation", () => {
 			const second = instance.reconcileLink("queue-test");
 			try {
 				await Promise.resolve();
-				expect(spy).toHaveBeenCalledTimes(1);
-			} finally {
+				const beforeRelease = spy.mock.calls.length;
 				release.resolve();
 				await Promise.all([first, second]);
+				expect(beforeRelease).toBe(1);
+				expect(spy).toHaveBeenCalledTimes(2);
+			} finally {
 				spy.mockRestore();
 			}
 		});
@@ -166,6 +168,7 @@ describe("link reconciliation", () => {
 			await expect(reconcileLinkState({ DB: env.DB, UWU: failMutation(env.UWU, failure, beforeFailure), CLICKS: failMutation(env.CLICKS, failure, beforeFailure), CLICK_COUNTER: env.CLICK_COUNTER }, slug)).rejects.toThrow("injected KV failure");
 			expect((await row(slug)).lifecycleState).toBe("pending_delete");
 			await reconcileLink(env as Env, await row(slug));
+			expect(await env.UWU.get(`urlmap:del-hash-${boundary}`)).toBeNull();
 			expect(await drizzle(env.DB).select().from(links).where(eq(links.slug, slug)).get()).toBeUndefined();
 			expect(await env.UWU.get(slug)).toBeNull();
 			expect(await env.CLICKS.get(slug)).toBeNull();
