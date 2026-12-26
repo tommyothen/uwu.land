@@ -3,9 +3,7 @@ import { apiKeys, users } from "@uwu/db/schema";
 import type { TierKey } from "@uwu/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import type { MiddlewareHandler } from "hono";
 import { insertUserUnlessDeleted } from "./deletion";
-import { errorResponse } from "./errors";
 import { hashKey } from "./keys";
 import type { Env } from "./worker";
 
@@ -25,25 +23,18 @@ export interface TestJwks {
 	keys: JwkWithKid[];
 }
 
+interface Account {
+	userId: string;
+	tier: UserTier;
+	emailHash: string | null;
+	limitedUntil: Date | null;
+	suspended: boolean;
+}
+
 export type AuthPrincipal =
 	| { kind: "anon" }
-	| {
-			kind: "key";
-			userId: string;
-			keyId: string;
-			tier: UserTier;
-			emailHash: string | null;
-			limitedUntil: Date | null;
-			suspended: boolean;
-	  }
-	| {
-			kind: "session";
-			userId: string;
-			tier: UserTier;
-			emailHash: string | null;
-			limitedUntil: Date | null;
-			suspended: boolean;
-	  };
+	| (Account & { kind: "key" })
+	| (Account & { kind: "session" });
 
 export interface AuthOptions {
 	clerkIssuer?: string;
@@ -75,25 +66,6 @@ export async function resolveAuth(
 	}
 
 	return resolveClerkSession(token, env, options);
-}
-
-export function authMiddleware(
-	options: AuthOptions = {}
-): MiddlewareHandler<{ Bindings: Env; Variables: { auth: AuthPrincipal } }> {
-	return async (c, next) => {
-		try {
-			c.set(
-				"auth",
-				await resolveAuth(c.req.raw, c.env, c.executionCtx, options)
-			);
-			await next();
-		} catch (error) {
-			if (error instanceof AuthError) {
-				return errorResponse(401, "unauthorized", "Unauthorized.");
-			}
-			throw error;
-		}
-	};
 }
 
 async function resolveApiKey(
@@ -138,7 +110,6 @@ async function resolveApiKey(
 	return {
 		emailHash: row.emailHash,
 		kind: "key",
-		keyId: row.keyId,
 		limitedUntil: row.limitedUntil,
 		suspended: row.suspendedAt !== null,
 		tier: row.tier,
@@ -241,12 +212,8 @@ function bearerToken(request: Request): string | null {
 		return null;
 	}
 
-	const match = /^Bearer\s+(.+)$/i.exec(authorization);
-	if (match === null || match[1]?.trim() === "") {
-		throw new AuthError();
-	}
-	const token = match[1];
-	if (token === undefined) {
+	const token = /^Bearer\s+(.+)$/i.exec(authorization)?.[1]?.trim();
+	if (!token) {
 		throw new AuthError();
 	}
 	return token;
@@ -268,7 +235,7 @@ function findJwk(token: string, jwks: TestJwks): JsonWebKey {
 }
 
 function tryFindJwk(token: string, jwks: TestJwks): JsonWebKey | null {
-	const header = decodeJwtPart(token.split(".")[0]);
+	const header = decodeJwtHeader(token);
 	const kid = typeof header.kid === "string" ? header.kid : null;
 	return jwks.keys.find((candidate) => candidate.kid === kid) ?? null;
 }
@@ -321,11 +288,8 @@ async function defaultFetchJwks(url: string): Promise<TestJwks> {
 	return (await response.json()) as TestJwks;
 }
 
-function decodeJwtPart(part: string | undefined): Record<string, unknown> {
-	if (part === undefined) {
-		throw new AuthError();
-	}
-
+function decodeJwtHeader(token: string): Record<string, unknown> {
+	const [part = ""] = token.split(".", 1);
 	try {
 		const normalized = part.replaceAll("-", "+").replaceAll("_", "/");
 		const padded = normalized.padEnd(
