@@ -99,11 +99,12 @@ describe("theme script", () => {
 		expect(stored.get("uwu-theme")).toBe("dark");
 	});
 
-	it("still switches when storage is blocked", () => {
+	it("follows the system and still switches when storage is blocked", () => {
 		vi.stubGlobal("localStorage", undefined);
-		loadPage(false);
-		fireEvent.click(screen.getByRole("button", { name: "Toggle dark mode" }));
+		loadPage(true);
 		expect(document.documentElement).toHaveClass("dark");
+		fireEvent.click(screen.getByRole("button", { name: "Toggle dark mode" }));
+		expect(document.documentElement).not.toHaveClass("dark");
 	});
 });
 
