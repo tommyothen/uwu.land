@@ -10,7 +10,12 @@ const { mockGetToken } = vi.hoisted(() => ({
 }));
 
 vi.mock("@clerk/react-router", () => ({
-	useAuth: () => ({ isLoaded: true, isSignedIn: true, getToken: mockGetToken })
+	useAuth: () => ({
+		isLoaded: true,
+		isSignedIn: true,
+		sessionId: "session",
+		getToken: mockGetToken
+	})
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -69,7 +74,7 @@ describe("LinkTable", () => {
 		expect(await screen.findByText("uwu.land/aaaaa")).toBeInTheDocument();
 		expect(screen.getByText("uwu.land/bbbbb")).toBeInTheDocument();
 		expect(screen.getByText("discord:123")).toBeInTheDocument();
-		expect(listLinksMock).toHaveBeenCalledWith("tok", undefined);
+		expect(listLinksMock).toHaveBeenCalledWith("tok", undefined, expect.any(AbortSignal));
 	});
 
 	it("loads more with the cursor and appends", async () => {
@@ -82,7 +87,7 @@ describe("LinkTable", () => {
 			await screen.findByRole("button", { name: /load more/i })
 		);
 
-		expect(listLinksMock).toHaveBeenLastCalledWith("tok", "cur1");
+		expect(listLinksMock).toHaveBeenLastCalledWith("tok", "cur1", expect.any(AbortSignal));
 		expect(await screen.findByText("uwu.land/bbbbb")).toBeInTheDocument();
 		expect(screen.getByText("uwu.land/aaaaa")).toBeInTheDocument();
 		expect(

@@ -11,9 +11,12 @@ import { deleteLink, listLinks } from "@/lib/api";
 import { friendlyError, SESSION_EXPIRED } from "@/lib/errors";
 
 export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
-	const { isLoaded, isSignedIn, getToken } = useAuth();
+	const { isLoaded, isSignedIn, sessionId, getToken } = useAuth();
 	const [links, setLinks] = useState<LinkSummary[] | null>(null);
-	const [cursor, setCursor] = useState<string | undefined>(undefined);
+	const [nextPage, setNextPage] = useState<{
+		cursor: string | undefined;
+		signal: AbortSignal;
+	}>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [confirming, setConfirming] = useState<string | null>(null);
@@ -27,13 +30,16 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 		if (!isLoaded) {
 			return;
 		}
-		if (!isSignedIn) {
+		if (!isSignedIn || !sessionId) {
 			return;
 		}
-		let cancelled = false;
+		const controller = new AbortController();
+		const { signal } = controller;
+		setBusy(false);
+		setNextPage(undefined);
 		(async () => {
 			const token = await getToken();
-			if (cancelled) {
+			if (signal.aborted) {
 				return;
 			}
 			if (token === null) {
@@ -41,21 +47,21 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 				return;
 			}
 			try {
-				const page = await listLinks(token, undefined);
-				if (!cancelled) {
+				const page = await listLinks(token, undefined, signal);
+				if (!signal.aborted) {
 					setLinks(page.links);
-					setCursor(page.cursor);
+					setNextPage({ cursor: page.cursor, signal });
 				}
 			} catch (err) {
-				if (!cancelled) {
+				if (!signal.aborted) {
 					setError(friendlyError(err));
 				}
 			}
 		})();
 		return () => {
-			cancelled = true;
+			controller.abort();
 		};
-	}, [isLoaded, isSignedIn, getToken]);
+	}, [isLoaded, isSignedIn, sessionId, getToken]);
 
 	useEffect(() => {
 		if (prepend !== undefined && prepend !== seenPrepend.current) {
@@ -69,25 +75,33 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 	}, [prepend]);
 
 	const loadMore = useCallback(async () => {
-		if (cursor === undefined || busy) {
+		if (nextPage?.cursor === undefined || nextPage.signal.aborted || busy) {
 			return;
 		}
+		const { cursor, signal } = nextPage;
 		setBusy(true);
 		setError(null);
 		try {
 			const token = await getToken();
-			if (token === null) {
+			if (signal.aborted || token === null) {
 				return;
 			}
-			const page = await listLinks(token, cursor);
+			const page = await listLinks(token, cursor, signal);
+			if (signal.aborted) {
+				return;
+			}
 			setLinks((current) => [...(current ?? []), ...page.links]);
-			setCursor(page.cursor);
+			setNextPage({ cursor: page.cursor, signal });
 		} catch (err) {
-			setError(friendlyError(err));
+			if (!signal.aborted) {
+				setError(friendlyError(err));
+			}
 		} finally {
-			setBusy(false);
+			if (!signal.aborted) {
+				setBusy(false);
+			}
 		}
-	}, [cursor, busy, getToken]);
+	}, [nextPage, busy, getToken]);
 
 	// The row stays until the API confirms, so a live link never looks deleted.
 	async function confirmDelete(slug: string) {
@@ -228,7 +242,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 					</li>
 				))}
 			</ul>
-			{cursor !== undefined && (
+			{nextPage?.cursor !== undefined && (
 				<div className="mt-4 flex justify-center">
 					<Button
 						type="button"

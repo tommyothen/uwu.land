@@ -19,6 +19,7 @@ vi.mock("@clerk/react-router", () => ({
 	useAuth: () => ({
 		isLoaded: true,
 		isSignedIn: true,
+		sessionId: "session",
 		getToken: mockGetToken
 	})
 }));

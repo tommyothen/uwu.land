@@ -9,7 +9,7 @@ import { deleteKey, listKeys } from "@/lib/api";
 import { friendlyError, SESSION_EXPIRED } from "@/lib/errors";
 
 export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
-	const { isLoaded, isSignedIn, getToken } = useAuth();
+	const { isLoaded, isSignedIn, sessionId, getToken } = useAuth();
 	const [keys, setKeys] = useState<ApiKeySummary[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [confirming, setConfirming] = useState<string | null>(null);
@@ -22,13 +22,14 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 		if (!isLoaded) {
 			return;
 		}
-		if (!isSignedIn) {
+		if (!isSignedIn || !sessionId) {
 			return;
 		}
-		let cancelled = false;
+		const controller = new AbortController();
+		const { signal } = controller;
 		(async () => {
 			const token = await getToken();
-			if (cancelled) {
+			if (signal.aborted) {
 				return;
 			}
 			if (token === null) {
@@ -36,20 +37,20 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 				return;
 			}
 			try {
-				const page = await listKeys(token);
-				if (!cancelled) {
+				const page = await listKeys(token, signal);
+				if (!signal.aborted) {
 					setKeys(page.keys);
 				}
 			} catch (err) {
-				if (!cancelled) {
+				if (!signal.aborted) {
 					setError(friendlyError(err));
 				}
 			}
 		})();
 		return () => {
-			cancelled = true;
+			controller.abort();
 		};
-	}, [isLoaded, isSignedIn, getToken]);
+	}, [isLoaded, isSignedIn, sessionId, getToken]);
 
 	useEffect(() => {
 		if (prepend !== undefined && prepend !== seenPrepend.current) {

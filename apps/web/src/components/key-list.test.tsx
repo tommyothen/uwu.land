@@ -10,7 +10,12 @@ const { mockGetToken } = vi.hoisted(() => ({
 }));
 
 vi.mock("@clerk/react-router", () => ({
-	useAuth: () => ({ isLoaded: true, isSignedIn: true, getToken: mockGetToken })
+	useAuth: () => ({
+		isLoaded: true,
+		isSignedIn: true,
+		sessionId: "session",
+		getToken: mockGetToken
+	})
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {

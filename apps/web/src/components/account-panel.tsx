@@ -461,7 +461,7 @@ export function AccountPanelView({
 }
 
 export function AccountPanel() {
-	const { isLoaded, isSignedIn, getToken } = useAuth();
+	const { isLoaded, isSignedIn, sessionId, getToken } = useAuth();
 	const [me, setMe] = useState<MeResponse | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [billingError, setBillingError] = useState<string | null>(null);
@@ -481,26 +481,27 @@ export function AccountPanel() {
 		if (!isLoaded) {
 			return;
 		}
-		if (!isSignedIn) {
+		if (!isSignedIn || !sessionId) {
 			return;
 		}
-		let cancelled = false;
+		const controller = new AbortController();
+		const { signal } = controller;
 		let pollTimer: ReturnType<typeof setTimeout> | undefined;
 		const shouldPollForUpgrade =
 			new URLSearchParams(window.location.search).get("upgraded") === "1";
 		(async () => {
 			const token = await getToken();
 			if (token === null) {
-				if (!cancelled) {
+				if (!signal.aborted) {
 					setError(SESSION_EXPIRED);
 				}
 				return;
 			}
 			const startedAt = Date.now();
 			try {
-				while (!cancelled) {
-					const response = await getMe(token);
-					if (cancelled) {
+				while (!signal.aborted) {
+					const response = await getMe(token, signal);
+					if (signal.aborted) {
 						return;
 					}
 					setMe(response);
@@ -523,18 +524,18 @@ export function AccountPanel() {
 					});
 				}
 			} catch (err) {
-				if (!cancelled) {
+				if (!signal.aborted) {
 					setError(friendlyError(err));
 				}
 			}
 		})();
 		return () => {
-			cancelled = true;
+			controller.abort();
 			if (pollTimer !== undefined) {
 				clearTimeout(pollTimer);
 			}
 		};
-	}, [isLoaded, isSignedIn, getToken]);
+	}, [isLoaded, isSignedIn, sessionId, getToken]);
 
 	if (error !== null) {
 		return (
