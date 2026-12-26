@@ -54,6 +54,17 @@ describe("KeyList", () => {
 		expect(listKeysMock).not.toHaveBeenCalled();
 	});
 
+	it("keeps keys created before the first page arrives without duplicating them", async () => {
+		listKeysMock.mockResolvedValueOnce({ keys: [keyRow, { ...keyRow, id: "old", name: "older" }] });
+		const { rerender } = render(<KeyList />);
+		rerender(<KeyList prepend={keyRow} />);
+		rerender(<KeyList prepend={{ ...keyRow, id: "new", name: "newest" }} />);
+
+		expect(await screen.findByText("older")).toBeInTheDocument();
+		expect(screen.getByText("newest")).toBeInTheDocument();
+		expect(screen.getByText(keyRow.name)).toBeInTheDocument();
+	});
+
 	it("renders keys with prefix and never-used state", async () => {
 		listKeysMock.mockResolvedValueOnce({ keys: [keyRow] });
 		render(<KeyList />);

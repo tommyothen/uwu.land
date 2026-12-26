@@ -16,6 +16,9 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 	const [revoking, setRevoking] = useState(false);
 	const seenPrepend = useRef<ApiKeySummary | undefined>(undefined);
 
+	// A first page can include a creation that has since been revoked or deleted.
+	const createdDuringLoad = useRef<Set<string> | null>(null);
+
 	useEffect(() => {
 		// Wait for Clerk to resolve the session; getToken() returns null before
 		// isLoaded and would strand the UI on its loading skeleton.
@@ -26,6 +29,8 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 			return;
 		}
 		let cancelled = false;
+		const created = new Set<string>();
+		createdDuringLoad.current = created;
 		(async () => {
 			try {
 				const token = await getToken();
@@ -38,11 +43,18 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 				}
 				const page = await listKeys(token);
 				if (!cancelled) {
-					setKeys(page.keys);
+					setKeys((current) => [
+						...(current ?? []).filter((row) => created.has(row.id)),
+						...page.keys.filter((row) => !created.has(row.id))
+					]);
 				}
 			} catch (err) {
 				if (!cancelled) {
 					setError(friendlyError(err));
+				}
+			} finally {
+				if (!cancelled) {
+					createdDuringLoad.current = null;
 				}
 			}
 		})();
@@ -54,6 +66,7 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 	useEffect(() => {
 		if (prepend !== undefined && prepend !== seenPrepend.current) {
 			seenPrepend.current = prepend;
+			createdDuringLoad.current?.add(prepend.id);
 			setKeys((current) =>
 				current === null
 					? [prepend]
@@ -96,7 +109,7 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 		);
 	}
 
-	if (keys !== null && keys.length === 0) {
+	if (keys?.length === 0 && error === null) {
 		return (
 			<p className="mt-8 rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
 				No API keys yet. Create one above to call the API.
