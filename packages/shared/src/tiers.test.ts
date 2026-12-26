@@ -4,14 +4,12 @@ import {
 	LAUNCH_LIMIT,
 	LAUNCH_OFFER,
 	LAUNCH_PRICES,
-	limitsFor,
 	TIERS
 } from "./tiers";
 
 describe("tier limits", () => {
 	it("defines the anonymous limits", () => {
 		expect(TIERS.anon.createPerDay).toBe(20);
-		expect(limitsFor("anon")).toBe(TIERS.anon);
 	});
 
 	it("defines all planned v2 tier keys with starting limits", () => {

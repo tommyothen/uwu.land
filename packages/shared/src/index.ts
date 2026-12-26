@@ -23,6 +23,5 @@ export {
 	LAUNCH_LIMIT,
 	LAUNCH_OFFER,
 	LAUNCH_PRICES,
-	limitsFor,
 	TIERS
 } from "./tiers";
