@@ -4,13 +4,7 @@ const API_KEY_PREFIX = "uwu_";
 const API_KEY_RANDOM_LENGTH = 32;
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-export interface GeneratedApiKey {
-	secret: string;
-	hash: string;
-	displayPrefix: string;
-}
-
-export async function generateApiKey(): Promise<GeneratedApiKey> {
+export async function generateApiKey() {
 	const secret = `${API_KEY_PREFIX}${randomBase62(API_KEY_RANDOM_LENGTH)}`;
 	return {
 		secret,
