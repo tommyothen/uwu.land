@@ -1,3 +1,4 @@
+import { type MeResponse, TIERS } from "@uwu/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	createBillingCheckout,
@@ -60,12 +61,7 @@ describe("createLink", () => {
 	});
 
 	it("sends a Bearer token when provided", async () => {
-		fetchMock.mockResolvedValueOnce(
-			jsonResponse(
-				{ slug: "a", short_url: "https://uwu.land/a", url: "https://e.com" },
-				201
-			)
-		);
+		fetchMock.mockResolvedValueOnce(jsonResponse({}, 201));
 
 		await createLink({ url: "https://e.com", slug: "mine" }, "jwt-token");
 
@@ -83,12 +79,9 @@ describe("createLink", () => {
 			)
 		);
 
-		const error = await createLink({ url: "https://e.com" }, null).catch(
-			(e: unknown) => e
-		);
-		expect(error).toBeInstanceOf(UwuApiError);
-		expect((error as UwuApiError).code).toBe("slug_taken");
-		expect((error as UwuApiError).message).toBe("Slug is already taken.");
+		const request = createLink({ url: "https://e.com" }, null);
+		await expect(request).rejects.toBeInstanceOf(UwuApiError);
+		await expect(request).rejects.toMatchObject({ code: "slug_taken", message: "Slug is already taken." });
 	});
 
 	it("keeps retry_after from a rate-limited envelope", async () => {
@@ -99,10 +92,8 @@ describe("createLink", () => {
 			)
 		);
 
-		const error = await createLink({ url: "https://e.com" }, null).catch(
-			(e: unknown) => e
-		);
-		expect((error as UwuApiError).error.retry_after).toBe(42);
+		const request = createLink({ url: "https://e.com" }, null);
+		await expect(request).rejects.toMatchObject({ error: { retry_after: 42 } });
 	});
 
 	it("keeps the message but not the code of an envelope from a newer API", async () => {
@@ -110,21 +101,16 @@ describe("createLink", () => {
 			jsonResponse({ status: 418, code: "brand_new", message: "New thing." }, 418)
 		);
 
-		const error = await createLink({ url: "https://e.com" }, null).catch(
-			(e: unknown) => e
-		);
-		expect((error as UwuApiError).code).toBe("unknown");
-		expect((error as UwuApiError).message).toBe("New thing.");
+		const request = createLink({ url: "https://e.com" }, null);
+		await expect(request).rejects.toMatchObject({ code: "unknown", message: "New thing." });
 	});
 
 	it("throws a generic UwuApiError when the body is not an envelope", async () => {
 		fetchMock.mockResolvedValueOnce(new Response("boom", { status: 500 }));
 
-		const error = await createLink({ url: "https://e.com" }, null).catch(
-			(e: unknown) => e
-		);
-		expect(error).toBeInstanceOf(UwuApiError);
-		expect((error as UwuApiError).code).toBe("unknown");
+		const request = createLink({ url: "https://e.com" }, null);
+		await expect(request).rejects.toBeInstanceOf(UwuApiError);
+		await expect(request).rejects.toMatchObject({ code: "unknown" });
 	});
 });
 
@@ -147,7 +133,7 @@ describe("listLinks", () => {
 
 		const { url } = lastRequest();
 		expect(url).toBe(
-			`https://uwu.land/api/v1/links?cursor=${encodeURIComponent("abc+/=cursor")}`
+			"https://uwu.land/api/v1/links?cursor=abc%2B%2F%3Dcursor"
 		);
 	});
 });
@@ -166,10 +152,13 @@ describe("deleteLink", () => {
 
 describe("keys and me", () => {
 	it("getMe returns the parsed body", async () => {
-		const me = {
+		const me: MeResponse = {
 			user_id: "user_1",
 			tier: "free",
-			limits: { createPerDay: 120, apiKeys: 1 }
+			hasBillingHistory: false,
+			plan: null,
+			limits: TIERS.free,
+			usage: { createdToday: 0, apiKeys: 1, resetAt: null }
 		};
 		fetchMock.mockResolvedValueOnce(jsonResponse(me));
 
@@ -190,13 +179,16 @@ describe("keys and me", () => {
 		const { url, init } = lastRequest();
 		expect(url).toBe("https://uwu.land/api/v1/keys");
 		expect(init.method).toBe("POST");
+		expect(JSON.parse(init.body as string)).toEqual({ name: "bot" });
 	});
 
 	it("listKeys GETs /keys", async () => {
 		fetchMock.mockResolvedValueOnce(jsonResponse({ keys: [] }));
 
 		expect(await listKeys("tok")).toEqual({ keys: [] });
-		expect(lastRequest().url).toBe("https://uwu.land/api/v1/keys");
+		const { url, init } = lastRequest();
+		expect(url).toBe("https://uwu.land/api/v1/keys");
+		expect(init.method).toBe("GET");
 	});
 
 	it("deleteKey resolves void on 204", async () => {
