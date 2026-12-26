@@ -470,7 +470,6 @@ export function ShortenBox() {
 							<RubberStamp
 								lines={[error.stamp]}
 								tone={error.tone}
-								shape="box"
 								rotate={-6}
 								pressFrom={error.tone === "red" ? 1.4 : 1.2}
 								className="state-stamp"
@@ -526,7 +525,7 @@ export function ShortenBox() {
 								<qr.Stamp url={link.short_url} slug={link.slug} onAnnounce={setAnnounce} />
 							)}
 							<div className="result-receipt">
-								<div className="result-address min-w-0">
+								<div className="min-w-0">
 									<p className="text-base leading-[1.35] text-muted-foreground">
 										<span className="font-semibold text-foreground">Delivered.</span>{" "}
 										{savedToAccount ? (

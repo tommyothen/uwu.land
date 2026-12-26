@@ -49,8 +49,6 @@ export default function Home() {
 	// gsap is never fetched here: the ShortenBox warms the shared loader when the
 	// input is first touched, and this handler only reads what is already there.
 	useEffect(() => {
-		if (import.meta.env.SSR) return;
-
 		function onSend() {
 			const gsapInstance = getGsap();
 			if (prefersReducedMotion() || !gsapInstance) return;

@@ -13,10 +13,6 @@ export function loader() {
 }
 
 /**
- * The dead letter office (spec §8): same envelope frame, a red RETURN TO SENDER
- * stamp pressed over the 404 numerals, one plain CTA back to the post office.
- * The AIR MAIL stamp does not repeat here; the red stamp is this page's stamp.
- *
  * No `--field-h` override: the band's height sets the cloud plates' proportions
  * (see cloud-field.tsx), so pinning a shorter band here stretched these clouds
  * flat next to the landing page's. `.landing-root` carries the shared height,
@@ -39,7 +35,6 @@ export default function ShortLinkNotFound() {
 					<RubberStamp
 						lines={["RETURN TO SENDER", "NO SUCH ADDRESS"]}
 						tone="red"
-						shape="box"
 						rotate={-8}
 						pressFrom={1.4}
 						className="rubber-stamp--lg absolute"
