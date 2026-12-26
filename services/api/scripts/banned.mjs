@@ -5,9 +5,10 @@ import { FEED_SOURCES } from "../src/ban-feeds.ts";
 import { linkPagesOnDomains, markForDeletion, parseBannableDomain, parseHostname } from "./domain-sweep.mjs";
 import { bannedKeyNames, captureWrangler, runWrangler } from "./wrangler.mjs";
 
-const [action, argument] = process.argv.slice(2);
+const [action, argument, ...rest] = process.argv.slice(2);
 
 if (
+	rest.length !== 0 ||
 	(action !== "ban" && action !== "unban" && action !== "list") ||
 	((action === "ban" || action === "unban") && argument === undefined) ||
 	(action === "list" &&

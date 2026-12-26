@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -114,32 +114,58 @@ test("wrangler.mjs finds and runs the installed Wrangler", () => {
 	assert.match(captureWrangler(["--version"]), /\d+\.\d+\.\d+/);
 });
 
-// dsar.mjs and the sweeps read through the same helper, where a malformed
-// response passing for "no rows" would report that nothing is held.
-test("a missing D1 result set fails while an empty one succeeds", () => {
-	for (const payload of [[], [{}], [{ results: null }]]) {
-		const missing = runWithD1Payload("purge-domain.mjs", ["evil.example"], payload);
-		assert.equal(missing.status, 1);
-		assert.match(missing.stderr, /no D1 result set/);
-		assert.doesNotMatch(missing.stdout, /No links found/);
-	}
+// Missing metadata must never look like a successful read or a zero-row write.
+for (const [script, args, malformed, empty, failure, success] of [
+	["purge-domain.mjs", ["evil.example"], { results: null }, { results: [] }, /no D1 result set/, /No links found/],
+	["purge-owner.mjs", ["user_abc", "--yes"], { results: [], meta: {} }, { results: [], meta: { changes: 0 } }, /no D1 change count/, /No live links found/]
+]) {
+	test(`${script} distinguishes missing D1 data from an empty result`, () => {
+		for (const payload of [[], [{}], [malformed]]) {
+			const result = runWithD1Payload(script, args, payload);
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, failure);
+			assert.doesNotMatch(result.stdout, success);
+		}
+		const result = runWithD1Payload(script, args, [empty]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, success);
+	});
+}
 
-	const empty = runWithD1Payload("purge-domain.mjs", ["evil.example"], [{ results: [] }]);
-	assert.equal(empty.status, 0, empty.stderr);
-	assert.match(empty.stdout, /No links found/);
+test("rejects surplus ban arguments and unsafe day counts before Wrangler", () => {
+	withStub("process.exit(9)", (run) => {
+		for (const [script, args] of [
+			["banned.mjs", ["ban", "evil.example", "other.example"]],
+			["abuse-top.mjs", ["--days", "9007199254740992"]]
+		]) {
+			const result = run(script, args);
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, /Usage:/);
+		}
+	});
 });
 
-test("a missing D1 change count fails while a zero count succeeds", () => {
-	for (const payload of [[], [{}], [{ results: [], meta: {} }]]) {
-		const missing = runWithD1Payload("purge-owner.mjs", ["user_abc", "--yes"], payload);
-		assert.equal(missing.status, 1);
-		assert.match(missing.stderr, /no D1 change count/);
-		assert.doesNotMatch(missing.stdout, /No live links found/);
-	}
+test("a malformed KV list cannot masquerade as an empty list", () => {
+	const result = withStub('console.log("[{}]")', (run) => run("banned.mjs", ["list", "--manual"]));
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /invalid banned key name/);
+});
 
-	const zero = runWithD1Payload("purge-owner.mjs", ["user_abc", "--yes"], [{ results: [], meta: { changes: 0 } }]);
-	assert.equal(zero.status, 0, zero.stderr);
-	assert.match(zero.stdout, /No live links found/);
+test("a failed bulk read reports both streams and removes the request file", () => {
+	withStub(`if (command.includes("key list")) console.log('[{"name":"banned:evil.example"}]');
+else {
+	console.error("Warning");
+	console.log(JSON.stringify({ error: "bulk failure", file: args[3] }));
+	process.exitCode = 7;
+}`, (run) => {
+		const result = run("banned.mjs", ["list", "--manual"]);
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /Wrangler failed \(7\)/);
+		assert.match(result.stderr, /Warning/);
+		assert.match(result.stderr, /bulk failure/);
+		const line = result.stderr.split("\n").find((line) => line.startsWith("{"));
+		assert.equal(existsSync(JSON.parse(line).file), false);
+	});
 });
 
 // Node stops a captured child at 1 MiB of output unless told otherwise. Every

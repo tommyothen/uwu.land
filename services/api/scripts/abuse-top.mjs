@@ -73,7 +73,7 @@ function parseArgs(args) {
 	const options = { days: 7, by: "domain" };
 	for (let index = 0; index < args.length; index += 2) {
 		const [flag, value] = [args[index], args[index + 1]];
-		if (flag === "--days" && /^\d+$/.test(value ?? "") && Number(value) > 0) {
+		if (flag === "--days" && /^\d+$/.test(value ?? "") && Number.isSafeInteger(Number(value)) && Number(value) > 0) {
 			options.days = Number(value);
 		} else if (flag === "--by" && (value === "domain" || value === "owner")) {
 			options.by = value;

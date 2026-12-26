@@ -11,12 +11,12 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 // The tests point this at a stub so they never reach production.
 const WRANGLER_ENTRY = process.env.UWU_WRANGLER_ENTRY ?? resolveWranglerEntry();
 
-/** Runs Wrangler with its output shown to the operator, exiting if it fails. */
+/** Runs Wrangler with its output shown to the operator, throwing if it fails. */
 export function runWrangler(args) {
 	spawnWrangler(args, { stdio: "inherit" });
 }
 
-/** Runs Wrangler and returns its stdout, exiting with its error if it fails. */
+/** Runs Wrangler and returns its stdout, throwing on failure. */
 export function captureWrangler(args) {
 	return spawnWrangler(args, { encoding: "utf8", maxBuffer: MAX_BUFFER }).stdout;
 }
@@ -45,9 +45,12 @@ export function bannedKeyNames() {
 	const output = captureWrangler([
 		"kv", "key", "list", "--binding", "UWU", "--prefix", "banned:", "--remote"
 	]);
-	return parseArray(output, "KV key list").flatMap((entry) =>
-		typeof entry?.name === "string" ? [entry.name] : []
-	);
+	return parseArray(output, "KV key list").map((entry) => {
+		if (typeof entry?.name !== "string" || !entry.name.startsWith("banned:") || entry.name === "banned:") {
+			throw new Error("Wrangler returned an invalid banned key name");
+		}
+		return entry.name;
+	});
 }
 
 function d1Execute(sql) {
@@ -82,8 +85,10 @@ function spawnWrangler(args, options) {
 	if (result.status !== 0) {
 		// With --json, Wrangler reports API errors on stdout. Both are null when
 		// the output was inherited, as the operator has already seen it.
-		process.stderr.write(result.stderr || result.stdout || "");
-		process.exit(result.status ?? 1);
+		if (result.stderr) process.stderr.write(result.stderr);
+		if (result.stdout) process.stderr.write(result.stdout);
+		// Unwind the caller's finally block so temporary bulk files are removed.
+		throw new Error(`Wrangler failed (${result.signal ?? result.status})`);
 	}
 	return result;
 }
