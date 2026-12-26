@@ -27,7 +27,7 @@ export type AnonymousTier = "token" | "keyless";
 export async function anonymousTier(
 	env: Env,
 	token: string | undefined,
-	ip: string
+	ip: string | null
 ): Promise<AnonymousTier | Response> {
 	if (token === undefined) {
 		return "keyless";
@@ -56,13 +56,12 @@ export async function anonymousTier(
 async function verifyToken(
 	secret: string,
 	token: string,
-	ip: string
+	ip: string | null
 ): Promise<boolean> {
 	const body = new FormData();
 	body.append("secret", secret);
 	body.append("response", token);
-	// ipKey() falls back to these placeholders when there is no real address.
-	if (ip !== "direct" && ip !== "unknown") {
+	if (ip !== null) {
 		body.append("remoteip", ip);
 	}
 

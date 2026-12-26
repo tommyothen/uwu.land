@@ -11,7 +11,7 @@ import { drizzle } from "drizzle-orm/d1";
 import type { Context } from "hono";
 import { getDomain } from "tldts";
 import * as z from "zod";
-import { ipKey, isIpBlocked, recordBannedAttempt } from "./abuse";
+import { clientIp, ipKey, isIpBlocked, recordBannedAttempt } from "./abuse";
 import { isAccountOnlyDestination } from "./account-only";
 import {
 	AuthError,
@@ -111,7 +111,7 @@ export async function createLink(
 	}
 	const tier =
 		auth.kind === "anon"
-			? await anonymousTier(c.env, parsed.data.turnstile_token, ip)
+			? await anonymousTier(c.env, parsed.data.turnstile_token, clientIp(c.req.raw))
 			: null;
 	if (tier instanceof Response) {
 		return tier;
