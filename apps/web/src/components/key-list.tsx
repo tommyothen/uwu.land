@@ -27,15 +27,15 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 		}
 		let cancelled = false;
 		(async () => {
-			const token = await getToken();
-			if (cancelled) {
-				return;
-			}
-			if (token === null) {
-				setError(SESSION_EXPIRED);
-				return;
-			}
 			try {
+				const token = await getToken();
+				if (cancelled) {
+					return;
+				}
+				if (token === null) {
+					setError(SESSION_EXPIRED);
+					return;
+				}
 				const page = await listKeys(token);
 				if (!cancelled) {
 					setKeys(page.keys);

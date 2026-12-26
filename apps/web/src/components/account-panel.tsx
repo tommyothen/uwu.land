@@ -493,15 +493,15 @@ export function AccountPanel() {
 		const shouldPollForUpgrade = params.get("upgraded") === "1";
 		const lifetime = params.get("plan") === "lifetime";
 		(async () => {
-			const token = await getToken();
-			if (token === null) {
-				if (!cancelled) {
-					setError(SESSION_EXPIRED);
-				}
-				return;
-			}
-			const startedAt = Date.now();
 			try {
+				const token = await getToken();
+				if (token === null) {
+					if (!cancelled) {
+						setError(SESSION_EXPIRED);
+					}
+					return;
+				}
+				const startedAt = Date.now();
 				while (!cancelled) {
 					const response = await getMe(token);
 					if (cancelled) {

@@ -69,6 +69,14 @@ afterEach(() => {
 });
 
 describe("AccountPanel", () => {
+	it("shows an error when the session lookup rejects", async () => {
+		mockGetToken.mockRejectedValueOnce(new Error("offline"));
+		render(<AccountPanel />);
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(/try again/i);
+		expect(getMeMock).not.toHaveBeenCalled();
+	});
+
 	it("renders the current tier and its limits", async () => {
 		getMeMock.mockResolvedValue(freeMe());
 		render(

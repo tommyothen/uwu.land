@@ -32,15 +32,15 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 		}
 		let cancelled = false;
 		(async () => {
-			const token = await getToken();
-			if (cancelled) {
-				return;
-			}
-			if (token === null) {
-				setError(SESSION_EXPIRED);
-				return;
-			}
 			try {
+				const token = await getToken();
+				if (cancelled) {
+					return;
+				}
+				if (token === null) {
+					setError(SESSION_EXPIRED);
+					return;
+				}
 				const page = await listLinks(token, undefined);
 				if (!cancelled) {
 					setLinks(page.links);
@@ -77,6 +77,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 		try {
 			const token = await getToken();
 			if (token === null) {
+				setError(SESSION_EXPIRED);
 				return;
 			}
 			const page = await listLinks(token, cursor);
