@@ -33,10 +33,11 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 		let cancelled = false;
 		(async () => {
 			const token = await getToken();
+			if (cancelled) {
+				return;
+			}
 			if (token === null) {
-				if (!cancelled) {
-					setError(SESSION_EXPIRED);
-				}
+				setError(SESSION_EXPIRED);
 				return;
 			}
 			try {
