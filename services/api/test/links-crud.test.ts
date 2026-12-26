@@ -4,6 +4,7 @@ import {
 	waitOnExecutionContext
 } from "cloudflare:test";
 import { apiKeys, links, slugTombstones, users } from "@uwu/db/schema";
+import type { ListLinksResponse } from "@uwu/shared";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -242,6 +243,42 @@ describe("owned links CRUD", () => {
 		}>();
 		expect(secondPageBody.links.map((link) => link.slug)).toContain("match-new");
 		expect(secondPageBody.cursor).toBeUndefined();
+	});
+
+	it("paginates tied timestamps by slug within an external_ref", async () => {
+		const secret = await seedApiKey();
+		const createdAt = new Date("2026-07-10T12:00:00Z");
+		const path = "/api/v1/links?external_ref=campaign";
+		for (let i = 0; i < 26; i++) {
+			await seedLink({
+				slug: `page-${i.toString().padStart(2, "0")}`,
+				externalRef: "campaign",
+				createdAt
+			});
+		}
+		await seedLink({ slug: "page-00x", externalRef: "other", createdAt });
+		await seedLink({
+			slug: "previous",
+			externalRef: "campaign",
+			createdAt: new Date("2026-07-10T11:59:59Z")
+		});
+
+		const first = await workerFetch(
+			authedRequest(path, secret),
+			env as Env,
+			createExecutionContext()
+		);
+		const { links: firstPage, cursor } = await first.json<ListLinksResponse>();
+		expect(firstPage.at(-1)?.slug).toBe("page-01");
+
+		const second = await workerFetch(
+			authedRequest(`${path}&cursor=${cursor}`, secret),
+			env as Env,
+			createExecutionContext()
+		);
+		const page = await second.json<ListLinksResponse>();
+		expect(page.links.map((link) => link.slug)).toEqual(["page-00", "previous"]);
+		expect(page.cursor).toBeUndefined();
 	});
 
 	it("lists a full page without reading click counters from KV", async () => {
