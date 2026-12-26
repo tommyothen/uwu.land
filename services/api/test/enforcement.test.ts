@@ -150,6 +150,37 @@ describe("atomic enforcement", () => {
 		expect(await stub.fixedWindowUsage()).toBeNull();
 	});
 
+	it("checks for missing tables once and creates them on the next write", async () => {
+		const stub = env.ENFORCEMENT.getByName("test:missing-schema");
+
+		await runInDurableObject(stub, async (instance, state) => {
+			const exec = vi.spyOn(state.storage.sql, "exec");
+			try {
+				expect(await instance.isBlocked()).toBe(false);
+				expect(await instance.fixedWindowUsage()).toBeNull();
+				expect(exec).toHaveBeenCalledTimes(1);
+
+				await instance.recordBannedAttempt(
+					{ threshold: 1, windowSeconds: 60, blockSeconds: 60 },
+					1_000
+				);
+				expect(await instance.isBlocked(1_000)).toBe(true);
+
+				await instance.clearStoredState();
+				exec.mockClear();
+				expect(await instance.isBlocked()).toBe(false);
+				expect(exec).not.toHaveBeenCalled();
+				await instance.limitFixedWindow(1, 60, 1_000);
+				expect(await instance.fixedWindowUsage(1_000)).toEqual({
+					count: 1,
+					resetAt: 61_000
+				});
+			} finally {
+				exec.mockRestore();
+			}
+		});
+	});
+
 	it("leaves no storage behind for read-only and link objects", async () => {
 		const reader = env.ENFORCEMENT.getByName("abuse:198.51.100.30");
 		const link = env.ENFORCEMENT.getByName("link:read-only");
