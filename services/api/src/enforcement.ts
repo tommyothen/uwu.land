@@ -10,7 +10,8 @@ export interface AbusePolicy {
 }
 
 export class Enforcement extends DurableObject<Cloudflare.Env> {
-	private schemaReady = false;
+	// A cold instance must check storage. Only this object creates or deletes its tables.
+	private schemaReady: boolean | undefined;
 	#linkQueue: Promise<void> = Promise.resolve();
 
 	/** Dedicated link:<slug> objects serialise KV work while D1 retains retry state. */
@@ -53,7 +54,7 @@ export class Enforcement extends DurableObject<Cloudflare.Env> {
 
 	/** Whether a write has created the tables yet. Reads treat absent as empty. */
 	private hasSchema(): boolean {
-		if (!this.schemaReady) {
+		if (this.schemaReady === undefined) {
 			this.schemaReady =
 				this.ctx.storage.sql
 					.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'abuse'")
