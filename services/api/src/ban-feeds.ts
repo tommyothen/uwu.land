@@ -60,6 +60,24 @@ export const FEED_SOURCES: ReadonlySet<string> = new Set(
 // which is fine: creates already refuse IP-literal hosts.
 const DOMAIN_RE = /^(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/;
 const MAX_DOMAINS = 5_000;
+const MAX_FEED_BYTES = 1024 * 1024;
+
+/** Bound the decoded body too, even when the server omits its length or compresses it. */
+export async function fetchFeed(url: string, fetchImpl: typeof fetch = fetch): Promise<string> {
+	const response = await fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
+	if (!response.ok) throw new Error(`Fetching ${url} failed: HTTP ${response.status}`);
+	if (!response.body) return "";
+
+	const decoder = new TextDecoder();
+	let bytes = 0;
+	let text = "";
+	for await (const chunk of response.body) {
+		bytes += chunk.byteLength;
+		if (bytes > MAX_FEED_BYTES) throw new Error("Blocklist exceeds 1 MiB");
+		text += decoder.decode(chunk, { stream: true });
+	}
+	return text + decoder.decode();
+}
 
 // Each sync is an unguarded trust anchor: it takes whatever a third-party
 // publishes, every day, forever, and only ever ADDS bans. A compromise, a
@@ -124,11 +142,13 @@ export function parseFeed(source: string): ParsedFeed {
 		.split("\n")
 		.map((line) => line.trim().toLowerCase())
 		.filter((line) => line !== "" && !line.startsWith("#"));
-	const domains = candidateLines
-		.map((line) => line.split(/\s+/, 1)[0] ?? "")
-		.filter((domain) => DOMAIN_RE.test(domain))
-		.slice(0, MAX_DOMAINS);
-	return { candidateLines, domains: [...new Set(domains)] };
+	const domains = new Set<string>();
+	for (const line of candidateLines) {
+		const domain = line.split(/\s+/, 1)[0] ?? "";
+		if (DOMAIN_RE.test(domain)) domains.add(domain);
+		if (domains.size === MAX_DOMAINS) break;
+	}
+	return { candidateLines, domains: [...domains] };
 }
 
 /** Splits parsed domains into ones a feed may ban and ones it never may. */
