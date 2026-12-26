@@ -14,7 +14,12 @@ export async function reconcileLink(env: Pick<Env, "ENFORCEMENT">, row: Pick<Lin
 /** Called only inside the slug's Durable Object queue. Read fresh state after queuing. */
 export async function reconcileLinkState(env: LinkStorage, slug: string): Promise<void> {
 	const db = drizzle(env.DB);
-	const row = await db.select().from(links).where(eq(links.slug, slug)).get();
+	const row = await db.select({
+		slug: links.slug,
+		url: links.url,
+		urlHash: links.urlHash,
+		lifecycleState: links.lifecycleState
+	}).from(links).where(eq(links.slug, slug)).get();
 	if (row === undefined || row.lifecycleState === "active") return;
 	try {
 		if (row.lifecycleState === "pending_publish") {
@@ -56,7 +61,7 @@ async function isBannedDestination(kv: KVNamespace, url: string): Promise<boolea
 	return isBannedPath(destination.pathname) || (await isBannedHostname(kv, destination.hostname));
 }
 
-async function removeLinkKv(env: Pick<Env, "UWU" | "CLICKS" | "CLICK_COUNTER">, row: LinkRow): Promise<void> {
+async function removeLinkKv(env: Pick<Env, "UWU" | "CLICKS" | "CLICK_COUNTER">, row: Pick<LinkRow, "slug" | "urlHash">): Promise<void> {
 	await env.UWU.delete(row.slug);
 	// Clear both the legacy and current counters so a reused slug starts at zero.
 	await env.CLICKS.delete(row.slug);
@@ -78,7 +83,7 @@ export async function reconcilePendingLinks(env: Pick<Env, "DB" | "ENFORCEMENT">
 	// Fewest attempts first, then least recently tried (never-tried NULLs sort
 	// first), so rows that keep failing back off behind healthy ones instead of
 	// filling the batch on every run.
-	const rows = await drizzle(env.DB).select().from(links)
+	const rows = await drizzle(env.DB).select({ slug: links.slug, reconcileAttempts: links.reconcileAttempts }).from(links)
 		.where(inArray(links.lifecycleState, ["pending_publish", "pending_delete"]))
 		.orderBy(asc(links.reconcileAttempts), asc(links.lastReconcileAt))
 		.limit(100).all();
