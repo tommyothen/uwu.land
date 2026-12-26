@@ -40,19 +40,7 @@ interface ClerkPayload {
 }
 
 const testEnv: Env = {
-	UWU: env.UWU,
-	CLICKS: env.CLICKS,
-	CLICK_EVENTS: env.CLICK_EVENTS,
-	DB: env.DB,
-	ENFORCEMENT: env.ENFORCEMENT,
-	CLICK_COUNTER: env.CLICK_COUNTER,
-	CLICK_LIMITER: env.CLICK_LIMITER,
-	CLERK_ISSUER: env.CLERK_ISSUER,
-	STRIPE_PRICE_ID_MONTHLY: env.STRIPE_PRICE_ID_MONTHLY,
-	STRIPE_PRICE_ID_YEARLY: env.STRIPE_PRICE_ID_YEARLY,
-	STRIPE_PRICE_ID_LIFETIME: env.STRIPE_PRICE_ID_LIFETIME,
-	STRIPE_PRICE_ID_LIFETIME_LAUNCH: env.STRIPE_PRICE_ID_LIFETIME_LAUNCH,
-	STRIPE_LAUNCH_COUPON_ID: env.STRIPE_LAUNCH_COUPON_ID,
+	...env,
 	STRIPE_SECRET_KEY: "sk_test_clerk_delete",
 	CLERK_WEBHOOK_SIGNING_SECRET: WEBHOOK_SECRET
 };
@@ -132,37 +120,17 @@ describe("Clerk user webhook", () => {
 	it("erases account data, anonymizes links, and keeps one tombstone on redelivery", async () => {
 		const emailHash = await emailIdentityHash("deleted@example.com");
 		const db = drizzle(env.DB);
-		await db
-			.insert(users)
-			.values({ id: "user_deleted", emailHash })
-			.run();
-		await db
-			.insert(apiKeys)
-			.values([
-				{
-					id: "key_active_one",
-					userId: "user_deleted",
-					name: "Active one",
-					keyHash: await hashKey("uwu_deleted_one"),
-					displayPrefix: "uwu_deleted_"
-				},
-				{
-					id: "key_active_two",
-					userId: "user_deleted",
-					name: "Active two",
-					keyHash: await hashKey("uwu_deleted_two"),
-					displayPrefix: "uwu_deleted_"
-				},
-				{
-					id: "key_already_revoked",
-					userId: "user_deleted",
-					name: "Already revoked",
-					keyHash: await hashKey("uwu_deleted_old"),
-					displayPrefix: "uwu_deleted_",
-					revokedAt: new Date("2026-01-01T00:00:00.000Z")
-				}
-			])
-			.run();
+		await seedSubscription("user_deleted", "sub_user_deleted", "active", emailHash);
+		for (const id of ["active_one", "active_two", "already_revoked"]) {
+			await db.insert(apiKeys).values({
+				id: `key_${id}`,
+				userId: "user_deleted",
+				name: id,
+				keyHash: await hashKey(`uwu_deleted_${id}`),
+				displayPrefix: "uwu_deleted_",
+				revokedAt: id === "already_revoked" ? new Date() : null
+			}).run();
+		}
 		await db
 			.insert(links)
 			.values({
@@ -171,26 +139,6 @@ describe("Clerk user webhook", () => {
 				ownerId: "user_deleted",
 				externalRef: "customer-visible-ref",
 				source: "api"
-			})
-			.run();
-		await db
-			.insert(stripeWebhookEvents)
-			.values({ id: "evt_deleted_subscription", eventTimestamp: 100 })
-			.run();
-		await db
-			.insert(stripeCustomers)
-			.values({ userId: "user_deleted", customerId: "cus_user_deleted" })
-			.run();
-		await db
-			.insert(stripeSubscriptions)
-			.values({
-				id: "sub_user_deleted",
-				customerId: "cus_user_deleted",
-				priceId: env.STRIPE_PRICE_ID_YEARLY,
-				userId: "user_deleted",
-				status: "active",
-				eventTimestamp: 100,
-				eventId: "evt_deleted_subscription"
 			})
 			.run();
 		await db
@@ -203,7 +151,7 @@ describe("Clerk user webhook", () => {
 				userId: "user_deleted",
 				status: "paid",
 				eventTimestamp: 100,
-				eventId: "evt_deleted_subscription"
+				eventId: "evt_sub_user_deleted"
 			})
 			.run();
 		await env.ENFORCEMENT.getByName("user:user_deleted").limitFixedWindow(
@@ -218,10 +166,19 @@ describe("Clerk user webhook", () => {
 			Response.json({ status: "canceled" })
 		);
 
-		await sendWebhook(payload, { id: "msg_user_deleted", stripeFetch });
-		await sendWebhook(payload, { id: "msg_user_deleted", stripeFetch });
+		const options = { id: "msg_user_deleted", stripeFetch };
+		expect((await sendWebhook(payload, options)).status).toBe(200);
+		expect((await sendWebhook(payload, options)).status).toBe(200);
 
 		expect(stripeFetch).toHaveBeenCalledTimes(1);
+		const [url, init] = stripeFetch.mock.calls[0] ?? [];
+		expect(url).toBe(
+			"https://api.stripe.com/v1/subscriptions/sub_user_deleted"
+		);
+		expect(init?.method).toBe("DELETE");
+		expect(new Headers(init?.headers).get("authorization")).toBe(
+			"Bearer sk_test_clerk_delete"
+		);
 		expect(await db.select().from(apiKeys).all()).toEqual([]);
 		expect(await db.select().from(stripeCustomers).all()).toEqual([]);
 		expect(await db.select().from(stripeSubscriptions).all()).toEqual([]);
@@ -252,35 +209,6 @@ describe("Clerk user webhook", () => {
 				`identity:${emailHash}`
 			).fixedWindowUsage()
 		).toBeNull();
-	});
-
-	it("cancels tracked entitling subscriptions when a user is deleted", async () => {
-		await seedSubscription("user_subscribed", "sub_delete_me");
-		const stripeFetch = vi.fn<typeof fetch>(async () =>
-			Response.json({ status: "canceled" })
-		);
-
-		const response = await sendWebhook(userDeletedPayload("user_subscribed"), {
-			stripeFetch
-		});
-
-		expect(response.status).toBe(200);
-		expect(stripeFetch).toHaveBeenCalledTimes(1);
-		const [url, init] = stripeFetch.mock.calls[0] ?? [];
-		expect(url).toBe(
-			"https://api.stripe.com/v1/subscriptions/sub_delete_me"
-		);
-		expect(init?.method).toBe("DELETE");
-		expect(new Headers(init?.headers).get("authorization")).toBe(
-			"Bearer sk_test_clerk_delete"
-		);
-		expect(await findTier("user_subscribed")).toBeUndefined();
-		expect(
-			await drizzle(env.DB).select().from(stripeSubscriptions).all()
-		).toEqual([]);
-		expect(await drizzle(env.DB).select().from(stripeCustomers).all()).toEqual(
-			[]
-		);
 	});
 
 	it("leaves other Stripe products alone on deletion", async () => {
@@ -329,8 +257,8 @@ describe("Clerk user webhook", () => {
 		expect(response.status).toBe(200);
 	});
 
-	it("blocks deletion when the secret is unset and a subscription needs cancelling", async () => {
-		await seedSubscription("user_no_secret", "sub_no_secret");
+	it.each(["active", "paused"] as const)("blocks deletion without a secret for a %s subscription", async (status) => {
+		await seedSubscription("user_no_secret", "sub_no_secret", status);
 		const stripeFetch = vi.fn<typeof fetch>();
 		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -342,7 +270,7 @@ describe("Clerk user webhook", () => {
 		expect(response.status).toBe(500);
 		expect(stripeFetch).not.toHaveBeenCalled();
 		expect(consoleError).toHaveBeenCalled();
-		expect(await findTier("user_no_secret")).toBe("pro");
+		expect((await findUser("user_no_secret"))?.tier).toBe("pro");
 		consoleError.mockRestore();
 	});
 
@@ -475,15 +403,8 @@ describe("Clerk user webhook", () => {
 
 	it("ignores an exact user.created redelivery instead of re-extending limited_until", async () => {
 		const email = "replayed@example.com";
-		const emailHash = await emailIdentityHash(email);
 		const now = Date.now();
-		await drizzle(env.DB)
-			.insert(accountTombstones)
-			.values([
-				{ eventId: "replay_ts_one", emailHash, deletedAt: new Date(now - 1_000) },
-				{ eventId: "replay_ts_two", emailHash, deletedAt: new Date(now - 2_000) }
-			])
-			.run();
+		await seedRecentTombstones(email, now);
 		const payload = userUpsertPayload("user.created", "user_replayed", [
 			{ id: "email_replayed", email_address: email }
 		], "email_replayed");
@@ -529,32 +450,10 @@ describe("Clerk user webhook", () => {
 		]);
 	});
 
-	it("blocks deletion when the secret is unset and a paused subscription remains", async () => {
-		await seedSubscription("user_paused_no_secret", "sub_paused_no_secret", "paused");
-		const stripeFetch = vi.fn<typeof fetch>();
-		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-
-		const response = await sendWebhook(
-			userDeletedPayload("user_paused_no_secret"),
-			{ stripeFetch, envOverride: { STRIPE_SECRET_KEY: undefined } }
-		);
-
-		expect(response.status).toBe(500);
-		expect(stripeFetch).not.toHaveBeenCalled();
-		consoleError.mockRestore();
-	});
-
 	it("limits a recreated identity after two recent tombstones", async () => {
 		const email = "repeat@example.com";
-		const emailHash = await emailIdentityHash(email);
 		const now = Date.now();
-		await drizzle(env.DB)
-			.insert(accountTombstones)
-			.values([
-				{ eventId: "delete_recent_one", emailHash, deletedAt: new Date(now - 1_000) },
-				{ eventId: "delete_recent_two", emailHash, deletedAt: new Date(now - 2_000) }
-			])
-			.run();
+		await seedRecentTombstones(email, now);
 
 		await sendWebhook(userUpsertPayload("user.created", "user_repeat", [
 			{ id: "email_repeat", email_address: email }
@@ -614,7 +513,6 @@ function userDeletedPayload(userId: string): ClerkPayload {
 async function sendWebhook(
 	payload: ClerkPayload,
 	options: {
-		timestamp?: number;
 		id?: string;
 		stripeFetch?: typeof fetch;
 		envOverride?: Partial<Env>;
@@ -630,11 +528,11 @@ async function sendWebhook(
 
 async function signedRequest(
 	payload: ClerkPayload,
-	options: { timestamp?: number; id?: string } = {}
+	options: { id?: string } = {}
 ): Promise<Request> {
 	const body = JSON.stringify(payload);
 	const id = options.id ?? `msg_${crypto.randomUUID()}`;
-	const timestamp = options.timestamp ?? Math.floor(Date.now() / 1000);
+	const timestamp = Math.floor(Date.now() / 1000);
 	const signature = await signSvix(`${id}.${timestamp}.${body}`);
 
 	return new Request(WEBHOOK_URL, {
@@ -684,17 +582,22 @@ async function findUser(id: string) {
 	return user;
 }
 
-async function findTier(id: string): Promise<"free" | "pro" | undefined> {
-	return (await findUser(id))?.tier;
+async function seedRecentTombstones(email: string, now: number) {
+	const emailHash = await emailIdentityHash(email);
+	await drizzle(env.DB).insert(accountTombstones).values([
+		{ eventId: "delete_recent_one", emailHash, deletedAt: new Date(now - 1_000) },
+		{ eventId: "delete_recent_two", emailHash, deletedAt: new Date(now - 2_000) }
+	]).run();
 }
 
 async function seedSubscription(
 	userId: string,
 	subscriptionId: string,
-	status: "active" | "paused" | "unpaid" = "active"
+	status: "active" | "paused" | "unpaid" = "active",
+	emailHash: string | null = null
 ) {
 	const db = drizzle(env.DB);
-	await db.insert(users).values({ id: userId, tier: "pro" }).run();
+	await db.insert(users).values({ id: userId, tier: "pro", emailHash }).run();
 	await db.insert(stripeWebhookEvents)
 		.values({ id: `evt_${subscriptionId}`, eventTimestamp: 100 })
 		.run();
