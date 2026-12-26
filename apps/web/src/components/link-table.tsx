@@ -4,7 +4,6 @@ import { useAuth } from "@clerk/react-router";
 import type { LinkSummary } from "@uwu/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Stamp } from "@/components/postal/stamp";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { deleteLink, listLinks } from "@/lib/api";
@@ -173,9 +172,13 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 									</span>
 								)}
 								{link.external_ref !== undefined && (
-									<Badge className="rounded-md bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+									<span
+										data-slot="badge"
+										data-variant="default"
+										className="group/badge inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden border border-transparent font-medium whitespace-nowrap transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&>svg]:pointer-events-none [&>svg]:size-3! [a]:hover:bg-primary/80 rounded-md bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
+									>
 										{link.external_ref}
-									</Badge>
+									</span>
 								)}
 							</div>
 							<p
