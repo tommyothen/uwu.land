@@ -1,5 +1,5 @@
 import { configuredPriceIds, TERMINAL_STATUS_SQL } from "./billing-shared";
-import { isRecord } from "./request-utils";
+import { readStripeError } from "./stripe-error";
 import type { Env } from "./worker";
 
 /**
@@ -51,23 +51,7 @@ export async function cancelStripeSubscription(
 		return "ok";
 	}
 
-	let type: string | undefined;
-	let code: string | undefined;
-	try {
-		const payload: unknown = await response.json();
-		if (isRecord(payload) && isRecord(payload.error)) {
-			type =
-				typeof payload.error.type === "string"
-					? payload.error.type
-					: undefined;
-			code =
-				typeof payload.error.code === "string"
-					? payload.error.code
-					: undefined;
-		}
-	} catch {
-		// Status and endpoint still identify the failed Stripe operation.
-	}
+	const { type, code } = await readStripeError(response);
 	if (code === "resource_missing") {
 		return "ok";
 	}
