@@ -1,7 +1,6 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { createLink } from "@/lib/api";
-import { ShortenBox } from "./shorten-box";
+import { renderForm, send } from "./shorten-box-qr-fixture";
 
 const { chunk } = vi.hoisted(() => {
 	let resolve = () => {};
@@ -18,42 +17,10 @@ vi.mock("@/components/postal/qr-stamp", async () => {
 	return { QrStamp: ({ url }: { url: string }) => <img alt={`QR for ${url}`} /> };
 });
 
-vi.mock("@/lib/api", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@/lib/api")>();
-	return { ...actual, createLink: vi.fn() };
-});
-
-vi.mock("@/lib/motion", () => ({
-	getGsap: () => null,
-	loadGsap: async () => null,
-	prefersReducedMotion: () => true
-}));
-
-vi.mock("@/lib/turnstile", () => ({
-	useTurnstile: () => ({
-		containerRef: { current: null },
-		interactive: false,
-		takeToken: async () => "tok_turnstile"
-	})
-}));
-
-async function send(slug: string) {
-	vi.mocked(createLink).mockResolvedValueOnce({
-		slug,
-		short_url: `https://uwu.land/${slug}`,
-		url: "https://example.com/page"
-	});
-	const input = screen.getByLabelText(/url/i);
-	fireEvent.focus(input);
-	fireEvent.change(input, { target: { value: "https://example.com/page" } });
-	fireEvent.submit(input);
-	expect(await screen.findByText(`uwu.land/${slug}`)).toBeInTheDocument();
-}
-
 it("delivers a copyable link while the QR stalls, then draws the newest link's QR", async () => {
 	const writeText = vi.fn(async () => {});
 	Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-	render(<ShortenBox />);
+	renderForm();
 
 	await send("first");
 	const copyButton = screen.getByRole("button", { name: "Copy short link" });
