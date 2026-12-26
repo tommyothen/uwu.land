@@ -1,5 +1,3 @@
-"use client";
-
 import { useAuth } from "@clerk/react-router";
 import type { ApiKeySummary } from "@uwu/shared";
 import { useEffect, useRef, useState } from "react";

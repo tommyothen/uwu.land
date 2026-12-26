@@ -1,6 +1,5 @@
 import { type ClientApiError, UwuApiError } from "./api";
 
-/** Friendly copy for stable API error codes; the rest show the API's message. */
 const ERROR_COPY: Partial<Record<ClientApiError["code"], string>> = {
 	rate_limited: "Too many requests. Please try again later.",
 	slug_taken: "That slug is already taken. Try another one.",
@@ -22,7 +21,6 @@ export const SESSION_EXPIRED =
 
 const FALLBACK = "Something went wrong. Please try again.";
 
-/** Map an unknown thrown value to user-facing copy, keyed on ErrorCode. */
 export function friendlyError(error: unknown): string {
 	if (error instanceof UwuApiError) {
 		return ERROR_COPY[error.code] ?? error.message ?? FALLBACK;
