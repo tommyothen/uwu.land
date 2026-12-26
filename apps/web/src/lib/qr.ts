@@ -1,29 +1,12 @@
 import { encode, QrCodeDataType, type QrCodeGenerateResult } from "uqr";
 
-/**
- * Geometry + palette for the branded QR stamp. Kept out of the component so the
- * numbers that decide whether the thing still scans are testable on their own.
- */
-
-/**
- * Level M recovers ~15% of the symbol; the corner badge erases ~2.6%, leaving
- * a wide margin. M rather than Q or H because it's what lets standard URLs
- * land on version 2 — the smallest symbol our URLs can reach without going
- * uppercase-only. boostEcc still promotes short slugs back toward Q for free.
- */
+// Level M keeps standard URLs at version 2. Boost correction when space permits.
 const ECC = "M" as const;
 
-/**
- * Four modules of quiet zone — below that, scanners start missing the symbol
- * entirely no matter how clean the modules are.
- */
+// Leave a four-module quiet zone around the symbol.
 export const QR_BORDER = 4;
 
-/**
- * Standard uwu.land URLs all land on version 2 at level M; pinning the floor
- * keeps every delivered symbol the same size whatever the slug turns out to
- * be. Long custom slugs (10+ chars) still push past it naturally.
- */
+// Longer custom slugs can still increase the version.
 const MIN_VERSION = 2;
 
 /**
@@ -40,21 +23,12 @@ export const CORNER_CLEAR = 4;
  */
 export const BADGE_INSET = 0.6;
 
-/**
- * Brand palette, hard-coded rather than read off the theme: the export has to
- * stay dark-on-light in both themes, since inverted symbols trip up a good
- * share of phone scanners. Both module colours clear 5.6:1 on white.
- */
+// Keep printed and downloaded symbols dark on light in both themes.
 export const QR_PALETTE = {
-	/** Page background, so the stamp sits on paper rather than a white hole. */
 	paper: "#ffffff",
-	/** --grad-a: the indigo end of the wordmark gradient. */
 	gradientFrom: "#4f39fa",
-	/** --stamp: the magenta the postal chrome already uses. */
 	gradientTo: "#b13094",
-	/** --foreground: finders get the full ink weight so they read as anchors. */
 	ink: "#2b2547",
-	/** --grad-b: the wordmark's pink, badge text only (too light for modules). */
 	blush: "#da62c4"
 } as const;
 
@@ -88,20 +62,12 @@ export function isUnderLabel(box: LabelBox, x: number, y: number): boolean {
 	);
 }
 
-/**
- * All data modules as one SVG path: a pair of half-circle arcs per module.
- * One node with a single gradient fill instead of one element per module
- * (a typical symbol has hundreds of them, twice per page).
- */
-export function dotsPath(
-	dots: Array<{ x: number; y: number }>,
-	border: number
-): string {
+// Draw every module with two semicircles in one gradient-filled path.
+function dotsPath(dots: QrStamp["dots"]): string {
 	return dots
 		.map(({ x, y }) => {
-			const cx = border + x + 0.5;
-			const cy = border + y + 0.5;
-			return `M${cx - 0.5} ${cy}a.5 .5 0 1 0 1 0a.5 .5 0 1 0 -1 0`;
+			const cy = QR_BORDER + y + 0.5;
+			return `M${QR_BORDER + x} ${cy}a.5 .5 0 1 0 1 0a.5 .5 0 1 0 -1 0`;
 		})
 		.join("");
 }
@@ -119,7 +85,6 @@ export interface QrStamp {
 	path: string;
 }
 
-/** Encodes `text` and pre-computes everything the renderers draw. */
 export function buildQrStamp(text: string): QrStamp {
 	const code = encode(text, {
 		ecc: ECC,
@@ -145,5 +110,5 @@ export function buildQrStamp(text: string): QrStamp {
 		}
 	}
 
-	return { code, size, label, finders, dots, path: dotsPath(dots, QR_BORDER) };
+	return { code, size, label, finders, dots, path: dotsPath(dots) };
 }
