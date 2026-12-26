@@ -194,7 +194,7 @@ export async function createBillingCheckout(
 			// code in Stripe (max_redemptions, expires_at, a single customer)
 			// rather than here.
 			allow_promotion_codes: "true",
-			success_url: `${ACCOUNT_URL}?upgraded=1`,
+			success_url: `${ACCOUNT_URL}?upgraded=1&plan=lifetime`,
 			cancel_url: ACCOUNT_URL
 		});
 	}
