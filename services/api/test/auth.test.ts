@@ -55,6 +55,47 @@ async function seedApiKey({
 	return { id, userId, secret };
 }
 
+// Hold the actual bound D1 update until the test chooses to run or drop it.
+async function pendingStamp(secret: string, now: Date) {
+	let release!: () => void;
+	let drop!: () => void;
+	const gate = new Promise<void>((resolve, reject) => {
+		release = resolve;
+		drop = () => reject(new Error("Connection lost"));
+	});
+	const DB = new Proxy(env.DB, {
+		get(target, property) {
+			if (property !== "prepare") return Reflect.get(target, property, target);
+			return (query: string) => {
+				const statement = target.prepare(query);
+				if (/^update/i.test(query)) {
+					const bind = statement.bind.bind(statement);
+					statement.bind = (...params) => {
+						const bound = bind(...params);
+						const run = bound.run.bind(bound);
+						bound.run = async <T>() => {
+							await gate;
+							return run<T>();
+						};
+						return bound;
+					};
+				}
+				return statement;
+			};
+		}
+	});
+	const work: Promise<unknown>[] = [];
+	const auth = await resolveAuth(
+		bearer(secret),
+		{ ...env, DB },
+		{ waitUntil: (promise) => work.push(promise) },
+		{ now: () => now }
+	);
+	expect(auth.kind).toBe("key");
+	expect(work).toHaveLength(1);
+	return { release, drop, result: work[0] };
+}
+
 function withAuthorizedParties(value: string): Env {
 	return {
 		...(env as Env),
@@ -139,6 +180,39 @@ describe("auth middleware", () => {
 			.where(eq(apiKeys.id, "key_123"))
 			.all();
 		expect(afterSecondUse?.lastUsedAt).toEqual(now);
+	});
+
+	it.each([null, new Date("2026-07-10T09:00:00Z")])(
+		"ignores a delayed stamp after another request updates %s",
+		async (lastUsedAt) => {
+			await seedUser();
+			const { secret } = await seedApiKey({ lastUsedAt });
+			const earlier = await pendingStamp(secret, new Date("2026-07-10T10:00:00Z"));
+			const now = new Date("2026-07-10T10:00:01Z");
+			const later = await pendingStamp(secret, now);
+
+			later.release();
+			await expect(later.result).resolves.toMatchObject({ meta: { changes: 1 } });
+			earlier.release();
+			await expect(earlier.result).resolves.toMatchObject({ meta: { changes: 0 } });
+			const [key] = await drizzle(env.DB).select().from(apiKeys);
+			expect(key?.lastUsedAt).toEqual(now);
+		}
+	);
+
+	it("retries a dropped stamp on the next authenticated request", async () => {
+		await seedUser();
+		const { secret } = await seedApiKey();
+		const now = new Date("2026-07-10T10:00:00Z");
+		const first = await pendingStamp(secret, now);
+		first.drop();
+		await expect(first.result).rejects.toThrow();
+
+		const retry = await pendingStamp(secret, now);
+		retry.release();
+		await expect(retry.result).resolves.toMatchObject({ meta: { changes: 1 } });
+		const [key] = await drizzle(env.DB).select().from(apiKeys);
+		expect(key?.lastUsedAt).toEqual(now);
 	});
 
 	it("rejects revoked and wrong API keys with the error envelope", async () => {

@@ -130,7 +130,15 @@ async function resolveApiKey(
 			db
 				.update(apiKeys)
 				.set({ lastUsedAt: now })
-				.where(eq(apiKeys.id, row.keyId))
+				// Only the first writer that saw this timestamp should stamp the key.
+				.where(
+					and(
+						eq(apiKeys.id, row.keyId),
+						row.lastUsedAt === null
+							? isNull(apiKeys.lastUsedAt)
+							: eq(apiKeys.lastUsedAt, row.lastUsedAt)
+					)
+				)
 				.run()
 		);
 	}
