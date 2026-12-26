@@ -823,13 +823,16 @@ describe("Stripe subscription webhook", () => {
 		expect(await findTier("user_alive")).toBe("pro");
 	});
 
-	it("acknowledges an unknown event type without mutation", async () => {
+	it("acknowledges an unknown event type without querying D1", async ({ onTestFinished }) => {
+		const prepare = vi.spyOn(testEnv.DB, "prepare");
+		onTestFinished(() => prepare.mockRestore());
+
 		const response = await sendWebhook(
 			payload("invoice.payment_succeeded", "active")
 		);
 
 		expect(response.status).toBe(200);
-		expect(await drizzle(env.DB).select().from(stripeWebhookEvents).all()).toEqual([]);
+		expect(prepare).not.toHaveBeenCalled();
 	});
 });
 
