@@ -15,6 +15,7 @@ import {
 	isStripeCustomerId,
 	NO_DATA_COPY,
 	normalizeEmail,
+	selectClerkUser,
 	tombstonePurgeDate
 } from "./dsar.mjs";
 
@@ -35,29 +36,31 @@ test("dsar.mjs rejects invalid usage before running Wrangler", () => {
 	}
 });
 
-test("dsar.mjs accepts --allow-incomplete alongside the email", () => {
-	const env = { ...process.env };
-	delete env.CLERK_SECRET_KEY;
-	// Getting past argument parsing to the Clerk key check proves the flag
-	// parsed as a flag rather than as a second positional argument.
-	const result = spawnSync(
-		process.execPath,
-		[scriptPath, "a@b.com", "--allow-incomplete"],
-		{ encoding: "utf8", env }
-	);
-	assert.equal(result.status, 1);
-	assert.match(result.stderr, /CLERK_SECRET_KEY is not set/);
+test("dsar.mjs requires a Clerk key even for incomplete exports", () => {
+	for (const flags of [[], ["--allow-incomplete"]]) {
+		const result = spawnSync(process.execPath, [scriptPath, "a@b.com", ...flags], {
+			encoding: "utf8",
+			env: { UWU_WRANGLER_ENTRY: "disabled.mjs" }
+		});
+		assert.equal(result.status, 1);
+		assert.match(result.stderr, /CLERK_SECRET_KEY is not set/);
+	}
 });
 
-test("dsar.mjs requires CLERK_SECRET_KEY before doing anything", () => {
-	const env = { ...process.env };
-	delete env.CLERK_SECRET_KEY;
-	const result = spawnSync(process.execPath, [scriptPath, "a@b.com"], {
-		encoding: "utf8",
-		env
-	});
-	assert.equal(result.status, 1);
-	assert.match(result.stderr, /CLERK_SECRET_KEY is not set/);
+test("only an empty Clerk list means no account", () => {
+	const email = "a@example.com";
+	const user = { id: "user_1", email_addresses: [{ email_address: email, verification: { status: "verified" } }] };
+	assert.equal(selectClerkUser([], email), null);
+	assert.equal(selectClerkUser([user], email), user);
+	for (const response of [null, {}, [null], [{}], [user, user], [{ id: user.id }]]) {
+		assert.throws(() => selectClerkUser(response, email), /Clerk/);
+	}
+	assert.throws(() => selectClerkUser([user], "a+tag@example.com"), /mismatched/);
+	for (const verification of [undefined, { status: "unverified" }]) {
+		const secondary = { email_address: "other@example.com", verification };
+		const account = { ...user, email_addresses: [...user.email_addresses, secondary] };
+		assert.throws(() => selectClerkUser([account], secondary.email_address), /mismatched/);
+	}
 });
 
 // These vectors mirror src/identity.ts. If normalization changes there,
@@ -97,52 +100,37 @@ test("tombstonePurgeDate adds the 30-day retention window in seconds", () => {
 	assert.equal(tombstonePurgeDate(1784073600), "2026-08-14T00:00:00.000Z");
 });
 
-test("fetchAllStripeInvoices walks every page via starting_after", async () => {
-	const invoice = (id) => ({ id });
-	const pages = new Map([
-		[
-			"invoices?customer=cus_paged&limit=100",
-			{ data: [invoice("in_1"), invoice("in_2")], has_more: true }
-		],
-		[
-			"invoices?customer=cus_paged&limit=100&starting_after=in_2",
-			{ data: [invoice("in_3")], has_more: true }
-		],
-		[
-			"invoices?customer=cus_paged&limit=100&starting_after=in_3",
-			{ data: [invoice("in_4")], has_more: false }
-		]
+test("Stripe pagination keeps invoice order and credentials", async () => {
+	const invoices = ["in_1", "in_2", "in_3"].map((id) => ({ id, customer: "cus_1" }));
+	const paths = [];
+	const result = await fetchAllStripeInvoices("cus_1", "sk_test", (path, key) => {
+		assert.equal(key, "sk_test");
+		paths.push(path);
+		return paths.length === 1
+			? { data: invoices.slice(0, 2), has_more: true }
+			: { data: invoices.slice(2), has_more: false };
+	});
+	assert.deepEqual(result, invoices);
+	assert.deepEqual(paths, [
+		"invoices?customer=cus_1&limit=100",
+		"invoices?customer=cus_1&limit=100&starting_after=in_2"
 	]);
-	const requested = [];
-	const fetchPage = async (path, stripeKey) => {
-		assert.equal(stripeKey, "sk_test_paged");
-		requested.push(path);
-		const page = pages.get(path);
-		assert.notEqual(page, undefined, `unexpected page request: ${path}`);
-		return page;
-	};
-
-	const invoices = await fetchAllStripeInvoices(
-		"cus_paged",
-		"sk_test_paged",
-		fetchPage
-	);
-
-	assert.deepEqual(
-		invoices.map(({ id }) => id),
-		["in_1", "in_2", "in_3", "in_4"]
-	);
-	assert.equal(requested.length, 3);
 });
 
-test("fetchAllStripeInvoices stops on an empty page even if has_more lies", async () => {
-	const invoices = await fetchAllStripeInvoices(
-		"cus_empty",
-		"sk_test_empty",
-		async () => ({ data: [], has_more: true })
-	);
-
-	assert.deepEqual(invoices, []);
+test("Stripe rejects malformed pages, foreign invoices and cursor cycles", async () => {
+	const invoice = { id: "in_1", customer: "cus_1" };
+	for (const page of [
+		null, { has_more: false }, { data: [] }, { data: [], has_more: 1 },
+		{ data: [], has_more: true }, { data: [null], has_more: false },
+		{ data: [{ customer: "cus_1" }], has_more: true },
+		{ data: [{ ...invoice, customer: "cus_2" }], has_more: false }
+	]) {
+		await assert.rejects(fetchAllStripeInvoices("cus_1", "sk_test", () => page), /Invalid/);
+	}
+	const ids = ["in_1", "in_2", "in_1"];
+	await assert.rejects(fetchAllStripeInvoices("cus_1", "sk_test", () => ({
+		data: [{ ...invoice, id: ids.shift() }], has_more: ids.length > 0
+	})), /repeated/);
 });
 
 test("fetchLifetimePurchases returns only the subject's rows, timestamps formatted", () => {
@@ -187,13 +175,11 @@ test("billingIncompleteReasons flags exactly the unfetchable Stripe cases", () =
 	assert.deepEqual(billingIncompleteReasons(null, "sk_test_x"), []);
 	assert.deepEqual(billingIncompleteReasons("cus_ABC123", "sk_test_x"), []);
 
-	const noKey = billingIncompleteReasons("cus_ABC123", undefined);
-	assert.equal(noKey.length, 1);
-	assert.match(noKey[0], /STRIPE_SECRET_KEY is not set/);
-
-	const emptyKey = billingIncompleteReasons("cus_ABC123", "");
-	assert.equal(emptyKey.length, 1);
-	assert.match(emptyKey[0], /STRIPE_SECRET_KEY is not set/);
+	for (const key of [undefined, ""]) {
+		const reasons = billingIncompleteReasons("cus_ABC123", key);
+		assert.equal(reasons.length, 1);
+		assert.match(reasons[0], /STRIPE_SECRET_KEY is not set/);
+	}
 
 	const badId = billingIncompleteReasons("cus_bad id", "sk_test_x");
 	assert.equal(badId.length, 1);
