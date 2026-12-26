@@ -9,6 +9,10 @@ const PAGE_SIZE = 200;
 const MAX_STATEMENT_LENGTH = 90_000;
 // Hostnames per sweep query; at most a few KB of instr() clauses.
 const DOMAINS_PER_QUERY = 50;
+// Unary + keeps SQLite from choosing the lifecycle index and scanning every
+// live row per page. Use the slug key for ordered reads and guarded updates.
+// Both states are text literals, so dropping column affinity is harmless.
+const LIVE_LINK = "+lifecycle_state IN ('active', 'pending_publish')";
 
 /**
  * Turns an operator's DOMAIN argument into the hostname the worker sees, so a
@@ -52,7 +56,7 @@ export function* linkPagesOnDomains(domains) {
 		let after = "";
 		for (;;) {
 			const page = d1Rows(
-				`SELECT slug, url FROM links WHERE lifecycle_state IN ('active', 'pending_publish') AND (${matches}) AND slug > '${sqlLiteral(after)}' ORDER BY slug LIMIT ${PAGE_SIZE}`
+				`SELECT slug, url FROM links WHERE ${LIVE_LINK} AND (${matches}) AND slug > '${sqlLiteral(after)}' ORDER BY slug LIMIT ${PAGE_SIZE}`
 			);
 			yield page.filter(
 				(row) => typeof row.slug === "string" && group.some((domain) => urlIsUnderDomain(row.url, domain))
@@ -77,7 +81,7 @@ export function markForDeletion(rows) {
 		if (clauses.length === 0) return;
 		runWrangler([
 			"d1", "execute", "uwu-land", "--remote", "--command",
-			`UPDATE links SET lifecycle_state = 'pending_delete' WHERE lifecycle_state IN ('active', 'pending_publish') AND (${clauses.join(" OR ")})`
+			`UPDATE links SET lifecycle_state = 'pending_delete' WHERE ${LIVE_LINK} AND (${clauses.join(" OR ")})`
 		]);
 		clauses = [];
 		length = 0;

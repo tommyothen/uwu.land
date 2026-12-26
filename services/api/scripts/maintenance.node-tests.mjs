@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { deletedOwnerHash, ownerCondition } from "./purge-owner.mjs";
@@ -286,6 +287,58 @@ test("purge-domain.mjs only reports without --yes", () => {
 	const confirmed = runWithStub("purge-domain.mjs", ["evil.example", "--yes"], domainRows);
 	assert.equal(confirmed.status, 0);
 	assert.match(confirmed.stdout, /UPDATE links .*slug = 'apex' .*slug = 'sub'/);
+});
+
+test("purge-domain.mjs uses slug searches and can resume after a committed page", () => {
+	withStub(
+		`import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(import.meta.dirname + "/links.db");
+const sql = args.at(-1);
+const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all();
+if (!plan.some(({ detail }) => detail.includes("(slug"))) throw Error(JSON.stringify(plan));
+if (args.includes("--json")) {
+	console.log(JSON.stringify([{ results: db.prepare(sql).all() }]));
+} else {
+	// Simulate another writer between the first read and its guarded update.
+	const first = db.prepare("SELECT 1 FROM links WHERE slug = '0001' AND lifecycle_state = 'active'").get();
+	if (first) {
+		db.exec("UPDATE links SET url = 'https://safe.example' WHERE slug = '0002'");
+		db.exec("UPDATE links SET lifecycle_state = 'pending_delete' WHERE slug = '0003'");
+	}
+	const { changes } = db.prepare(sql).run();
+	if (first) {
+		if (changes !== 198) throw Error("Expected both changed rows to be spared, marked " + changes);
+		process.exit(9);
+	}
+}`,
+		(run, directory) => {
+			const db = new DatabaseSync(join(directory, "links.db"));
+			try {
+				db.exec(`
+					CREATE TABLE links (slug TEXT PRIMARY KEY, url TEXT, lifecycle_state TEXT, created_at INTEGER);
+					CREATE INDEX links_lifecycle_idx ON links(lifecycle_state, created_at);
+					WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 401)
+					INSERT INTO links SELECT printf('%04d', i), 'https://evil.example/' || i,
+						CASE WHEN i % 2 = 0 THEN 'pending_publish' ELSE 'active' END, i FROM ids;
+				`);
+				const sweep = () => run("purge-domain.mjs", ["evil.example", "--yes"]);
+				const marked = db.prepare("SELECT count(*) AS n FROM links WHERE lifecycle_state = 'pending_delete'");
+				const interrupted = sweep();
+				assert.equal(interrupted.status, 9, interrupted.stderr);
+				assert.equal(marked.get().n, 199);
+
+				const resumed = sweep();
+				assert.equal(resumed.status, 0, resumed.stderr);
+				assert.match(resumed.stdout, /Marked 201 link/);
+				assert.equal(marked.get().n, 400);
+				const repeated = sweep();
+				assert.equal(repeated.status, 0, repeated.stderr);
+				assert.match(repeated.stdout, /No links found/);
+			} finally {
+				db.close();
+			}
+		}
+	);
 });
 
 // --yes must not read the owner's links back (a large owner overflows the
