@@ -1,8 +1,8 @@
-import { verifyWebhook } from "@clerk/backend/webhooks";
+import { verifyWebhook, type WebhookEvent } from "@clerk/backend/webhooks";
 import type { Context } from "hono";
 import { emailIdentityHash } from "./identity";
 import { hashKey } from "./keys";
-import { isRecord, readJson } from "./request-utils";
+import { isRecord } from "./request-utils";
 import { cancellableSubscriptions, cancelStripeSubscription } from "./stripe-cancel";
 import type { Env } from "./worker";
 
@@ -14,10 +14,8 @@ const RELEVANT_EVENT_TYPES = new Set([
 
 export const ACCOUNT_TOMBSTONE_WINDOW_SECONDS = 30 * 86_400;
 const SEVEN_DAYS_SECONDS = 7 * 86_400;
-// Real Clerk events run to a few kilobytes, so a megabyte is orders of
-// magnitude of headroom. Verification has to buffer the body — twice, since
-// the raw JSON is re-read alongside it — which is unavoidable; this only stops
-// us doing that on the word of an unauthenticated caller.
+// Clerk buffers the body before verifying the signature. A megabyte leaves
+// plenty of headroom for typical events of a few kilobytes.
 const MAX_WEBHOOK_BODY_BYTES = 1_048_576;
 
 interface UserUpsertEvent {
@@ -45,14 +43,11 @@ export async function clerkWebhook(
 	if (declaredBodyTooLarge(c.req.header("content-length"))) {
 		return c.text("Webhook payload too large.", 413);
 	}
-	const rawRequest = c.req.raw.clone();
-	let verified: { type: string; data: unknown };
-	let rawEvent: unknown;
+	let verified: WebhookEvent;
 	try {
 		verified = await verifyWebhook(c.req.raw, {
 			signingSecret: c.env.CLERK_WEBHOOK_SIGNING_SECRET
 		});
-		rawEvent = await readJson(rawRequest);
 	} catch {
 		return c.text("Invalid webhook signature.", 400);
 	}
@@ -61,7 +56,7 @@ export async function clerkWebhook(
 		return new Response(null, { status: 200 });
 	}
 
-	const timestamp = isRecord(rawEvent) ? rawEvent.timestamp : null;
+	const { timestamp } = verified;
 	const eventId = c.req.header("svix-id") ?? null;
 	if (eventId !== null) {
 		const replay = await c.env.DB.prepare(
