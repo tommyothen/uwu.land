@@ -14,7 +14,6 @@ const SITE_KEY: string =
 const SCRIPT_URL =
 	"https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
-/** The slice of Cloudflare's `window.turnstile` API this app uses. */
 interface TurnstileApi {
 	render(
 		container: HTMLElement,
@@ -68,6 +67,7 @@ function loadTurnstile(): Promise<TurnstileApi> {
 interface TokenSlot {
 	promise: Promise<string>;
 	settled: boolean;
+	claimed: boolean;
 	resolve: (token: string) => void;
 	reject: (error: Error) => void;
 }
@@ -82,6 +82,7 @@ function createSlot(): TokenSlot {
 	const slot: TokenSlot = {
 		promise,
 		settled: false,
+		claimed: false,
 		resolve: (token) => {
 			slot.settled = true;
 			settle.resolve(token);
@@ -95,40 +96,32 @@ function createSlot(): TokenSlot {
 }
 
 export interface Turnstile {
-	/**
-	 * Callback ref for where the widget renders. Empty unless Cloudflare wants a
-	 * click. A new container (the form remounting) gets a fresh widget.
-	 */
 	containerRef: RefCallback<HTMLDivElement>;
-	/** True while the widget is showing an interactive challenge. */
 	interactive: boolean;
-	/**
-	 * Resolves with a single-use token, waiting for the challenge if it is
-	 * still running, then queues a fresh challenge for the next send. Rejects
-	 * when the widget failed or is not active.
-	 */
+	/** Wait for a single-use token, then start the next challenge. */
 	takeToken: () => Promise<string>;
 }
 
-/**
- * Renders a Managed-mode Turnstile widget while `enabled`, loading Cloudflare's
- * script only then, so pages and visitors that never need a check never fetch it.
- */
+interface Challenge {
+	slot: TokenSlot;
+	widget?: { api: TurnstileApi; id: string };
+}
+
 export function useTurnstile(enabled: boolean): Turnstile {
 	const [container, containerRef] = useState<HTMLDivElement | null>(null);
-	// Bumped to retry after the script failed to load.
 	const [loadAttempt, setLoadAttempt] = useState(0);
-	const slot = useRef<TokenSlot>(createSlot());
-	const widget = useRef<{ api: TurnstileApi; id: string } | null>(null);
+	const active = useRef<Challenge | null>(null);
 	const [interactive, setInteractive] = useState(false);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: loadAttempt is the retry trigger, so it must rerun the effect
 	useEffect(() => {
 		if (!enabled || container === null) return;
-		let cancelled = false;
-		loadTurnstile().then(
-			(api) => {
-				if (cancelled) return;
+		// Callbacks retain only this mount's slots, even after the form returns.
+		const challenge: Challenge = { slot: createSlot() };
+		active.current = challenge;
+		loadTurnstile()
+			.then((api) => {
+				if (active.current !== challenge) return;
 				const id = api.render(container, {
 					sitekey: SITE_KEY,
 					appearance: "interaction-only",
@@ -137,56 +130,49 @@ export function useTurnstile(enabled: boolean): Turnstile {
 						? "dark"
 						: "light",
 					"response-field": false,
-					callback: (token) => slot.current.resolve(token),
+					callback: (token) => challenge.slot.resolve(token),
 					"expired-callback": () => {
-						if (slot.current.settled) slot.current = createSlot();
+						if (challenge.slot.settled) challenge.slot = createSlot();
 					},
 					"error-callback": () =>
-						slot.current.reject(new Error("Turnstile challenge failed")),
-					"before-interactive-callback": () => setInteractive(true),
-					"after-interactive-callback": () => setInteractive(false)
+						challenge.slot.reject(new Error("Turnstile challenge failed")),
+					"before-interactive-callback": () => {
+						if (active.current === challenge) setInteractive(true);
+					},
+					"after-interactive-callback": () => {
+						if (active.current === challenge) setInteractive(false);
+					}
 				});
-				if (id !== undefined) widget.current = { api, id };
-			},
-			(error: Error) => {
-				if (!cancelled) slot.current.reject(error);
-			}
-		);
+				if (!id) throw new Error("Turnstile failed to render");
+				challenge.widget = { api, id };
+			})
+			.catch((error: Error) => challenge.slot.reject(error));
 		return () => {
-			cancelled = true;
-			if (widget.current) widget.current.api.remove(widget.current.id);
-			widget.current = null;
+			active.current = null;
+			challenge.slot.reject(new Error("Turnstile is not active"));
+			const { widget } = challenge;
+			if (widget) widget.api.remove(widget.id);
 			setInteractive(false);
 		};
 	}, [enabled, container, loadAttempt]);
 
-	const enabledRef = useRef(enabled);
-	enabledRef.current = enabled;
-
-	const takeToken = useCallback((): Promise<string> => {
-		if (!enabledRef.current) {
-			return Promise.reject(new Error("Turnstile is not active"));
-		}
-		const current = slot.current;
-		// A rendered widget gets reset for a fresh challenge. Without one (the
-		// script failed to load), load it again so the next send can succeed.
-		const renew = () => {
-			if (slot.current !== current) return;
-			slot.current = createSlot();
-			if (widget.current) widget.current.api.reset(widget.current.id);
-			else setLoadAttempt((attempt) => attempt + 1);
-		};
-		return current.promise.then(
-			(token) => {
-				renew();
-				return token;
-			},
-			(error: unknown) => {
-				renew();
-				throw error;
+	const takeToken = useCallback(async () => {
+		const challenge = active.current;
+		if (!enabled || !challenge) throw new Error("Turnstile is not active");
+		const { slot } = challenge;
+		if (slot.claimed) throw new Error("Turnstile token already requested");
+		slot.claimed = true;
+		try {
+			return await slot.promise;
+		} finally {
+			if (active.current === challenge && challenge.slot === slot) {
+				challenge.slot = createSlot();
+				const { widget } = challenge;
+				if (widget) widget.api.reset(widget.id);
+				else setLoadAttempt((attempt) => attempt + 1);
 			}
-		);
-	}, []);
+		}
+	}, [enabled]);
 
 	return { containerRef, interactive, takeToken };
 }

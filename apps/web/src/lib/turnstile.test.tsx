@@ -5,7 +5,7 @@ import type { Turnstile } from "./turnstile";
 type RenderOptions = Parameters<NonNullable<Window["turnstile"]>["render"]>[1];
 
 const api = {
-	render: vi.fn<(container: HTMLElement, options: RenderOptions) => string>(),
+	render: vi.fn<NonNullable<Window["turnstile"]>["render"]>(),
 	reset: vi.fn(),
 	remove: vi.fn()
 };
@@ -41,16 +41,12 @@ async function mount(enabled: boolean) {
 	};
 }
 
-async function finishScriptLoad() {
-	window.turnstile = api;
+async function dispatchScript(event: "load" | "error") {
+	const script = scripts()[0];
+	if (!script) throw new Error("Turnstile script missing");
+	if (event === "load") window.turnstile = api;
 	await act(async () => {
-		scripts()[0]?.dispatchEvent(new Event("load"));
-	});
-}
-
-async function failScriptLoad() {
-	await act(async () => {
-		scripts()[0]?.dispatchEvent(new Event("error"));
+		script.dispatchEvent(new Event(event));
 	});
 }
 
@@ -85,7 +81,7 @@ describe("useTurnstile", () => {
 		view.rerender({ on: true, showForm: true });
 		expect(scripts()).toHaveLength(1);
 
-		await finishScriptLoad();
+		await dispatchScript("load");
 
 		expect(renderedOptions()).toMatchObject({
 			sitekey: "1x00000000000000000000AA",
@@ -96,7 +92,7 @@ describe("useTurnstile", () => {
 
 	it("hands each token over once and queues a fresh challenge", async () => {
 		const { turnstile } = await mount(true);
-		await finishScriptLoad();
+		await dispatchScript("load");
 
 		const first = turnstile().takeToken();
 		act(() => renderedOptions().callback("tok_1"));
@@ -110,7 +106,7 @@ describe("useTurnstile", () => {
 
 	it("rejects a waiting send when the challenge errors, then recovers", async () => {
 		const { turnstile } = await mount(true);
-		await finishScriptLoad();
+		await dispatchScript("load");
 
 		const failed = turnstile().takeToken();
 		act(() => renderedOptions()["error-callback"]());
@@ -123,11 +119,13 @@ describe("useTurnstile", () => {
 
 	it("renders a fresh widget when the form remounts for another send", async () => {
 		const view = await mount(true);
-		await finishScriptLoad();
+		await dispatchScript("load");
 		const first = view.turnstile().takeToken();
 		act(() => renderedOptions().callback("tok_1"));
 		await expect(first).resolves.toBe("tok_1");
 
+		const old = renderedOptions();
+		old.callback("unused");
 		// The result card replaces the form, then "Send another" brings it back.
 		view.rerender({ on: true, showForm: false });
 		expect(api.remove).toHaveBeenCalledWith("widget-1");
@@ -135,14 +133,39 @@ describe("useTurnstile", () => {
 		await act(async () => view.rerender({ on: true, showForm: true }));
 
 		expect(api.render).toHaveBeenCalledTimes(2);
+		old["error-callback"]();
 		const second = view.turnstile().takeToken();
 		act(() => renderedOptions().callback("tok_2"));
 		await expect(second).resolves.toBe("tok_2");
 	});
 
+	it("rejects a second caller and releases the waiting send on teardown", async () => {
+		const view = await mount(true);
+		const waiting = view.turnstile().takeToken();
+		await expect(view.turnstile().takeToken()).rejects.toThrow("already requested");
+		view.rerender({ on: true, showForm: false });
+		await expect(waiting).rejects.toThrow("not active");
+		await dispatchScript("load");
+		expect(api.render).not.toHaveBeenCalled();
+	});
+
+	it.each(["throws", "returns no ID"])("retries when render %s", async (failure) => {
+		api.render.mockImplementationOnce(() => {
+			if (failure === "throws") throw new Error("render failed");
+			return undefined;
+		});
+		const { turnstile } = await mount(true);
+		const waiting = expect(turnstile().takeToken()).rejects.toThrow(/render/);
+		await dispatchScript("load");
+		await waiting;
+		const retried = turnstile().takeToken();
+		renderedOptions().callback("fresh");
+		await expect(retried).resolves.toBe("fresh");
+	});
+
 	it("reloads the script for the next send after a failed load", async () => {
 		const { turnstile } = await mount(true);
-		await failScriptLoad();
+		await dispatchScript("error");
 		expect(scripts()).toHaveLength(0);
 
 		await act(async () => {
@@ -151,7 +174,7 @@ describe("useTurnstile", () => {
 		expect(scripts()).toHaveLength(1);
 
 		const retried = turnstile().takeToken();
-		await finishScriptLoad();
+		await dispatchScript("load");
 		act(() => renderedOptions().callback("tok_after_reload"));
 		await expect(retried).resolves.toBe("tok_after_reload");
 	});
