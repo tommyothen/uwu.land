@@ -20,14 +20,6 @@ import {
 
 const scriptPath = fileURLToPath(new URL("./dsar.mjs", import.meta.url));
 
-// These cases must stop before any provider lookup, even in an operator shell.
-function runWithoutCredentials(args) {
-	return spawnSync(process.execPath, [scriptPath, ...args], {
-		encoding: "utf8",
-		env: { UWU_WRANGLER_ENTRY: "unexpected-wrangler-invocation" }
-	});
-}
-
 test("dsar.mjs rejects invalid usage before running Wrangler", () => {
 	for (const args of [
 		[],
@@ -35,19 +27,39 @@ test("dsar.mjs rejects invalid usage before running Wrangler", () => {
 		["a@b.com", "extra"],
 		["--allow-incomplete"]
 	]) {
-		const result = runWithoutCredentials(args);
+		const result = spawnSync(process.execPath, [scriptPath, ...args], {
+			encoding: "utf8",
+			env: { UWU_WRANGLER_ENTRY: "disabled.mjs" }
+		});
 		assert.equal(result.status, 1);
 		assert.match(result.stderr, /Usage:/);
 	}
 });
 
-for (const args of [["a@b.com"], ["a@b.com", "--allow-incomplete"]]) {
-	test(`dsar.mjs requires a Clerk key for ${args.join(" ")}`, () => {
-		const result = runWithoutCredentials(args);
-		assert.equal(result.status, 1);
-		assert.match(result.stderr, /CLERK_SECRET_KEY is not set/);
+test("dsar.mjs accepts --allow-incomplete alongside the email", () => {
+	const env = { ...process.env };
+	delete env.CLERK_SECRET_KEY;
+	// Getting past argument parsing to the Clerk key check proves the flag
+	// parsed as a flag rather than as a second positional argument.
+	const result = spawnSync(
+		process.execPath,
+		[scriptPath, "a@b.com", "--allow-incomplete"],
+		{ encoding: "utf8", env }
+	);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /CLERK_SECRET_KEY is not set/);
+});
+
+test("dsar.mjs requires CLERK_SECRET_KEY before doing anything", () => {
+	const env = { ...process.env };
+	delete env.CLERK_SECRET_KEY;
+	const result = spawnSync(process.execPath, [scriptPath, "a@b.com"], {
+		encoding: "utf8",
+		env
 	});
-}
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /CLERK_SECRET_KEY is not set/);
+});
 
 // These vectors mirror src/identity.ts. If normalization changes there,
 // this test must fail until dsar.mjs is updated to match.
