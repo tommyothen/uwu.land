@@ -94,34 +94,31 @@ export async function createBillingCheckout(
 	// The subscription case is covered separately by Stripe's "limit customers
 	// to one subscription" setting, which has to stay enabled.
 
-	// A paid lifetime purchase is terminal: nothing further to buy.
-	const lifetime = await c.env.DB.prepare(
-		"SELECT 1 FROM stripe_lifetime_purchases WHERE user_id = ? AND status = 'paid' AND price_id IN (?, ?) LIMIT 1"
+	// Paid lifetime blocks both cadences. Subscribers can still upgrade to lifetime.
+	const blocked = await c.env.DB.prepare(
+		`SELECT 1 WHERE EXISTS (
+			SELECT 1 FROM stripe_lifetime_purchases
+			WHERE user_id = ?1 AND status = 'paid' AND price_id IN (?2, ?3)
+		) OR (?4 = 'monthly' AND EXISTS (
+			SELECT 1 FROM stripe_subscriptions
+			WHERE user_id = ?1 AND status IN (${ENTITLING_STATUS_SQL}) AND price_id IN (?5, ?6)
+		))`
 	)
-		.bind(auth.userId, lifetimePriceId, lifetimeLaunchPriceId)
+		.bind(
+			auth.userId,
+			lifetimePriceId,
+			lifetimeLaunchPriceId,
+			parsed.data.cadence,
+			monthlyPriceId,
+			yearlyPriceId
+		)
 		.first();
-	if (lifetime !== null) {
+	if (blocked !== null) {
 		return errorResponse(
 			409,
 			"already_subscribed",
 			"This account is already First-Class."
 		);
-	}
-	// An active subscriber may still buy lifetime (the upgrade path); only a
-	// second subscription is blocked.
-	if (parsed.data.cadence === "monthly") {
-		const subscription = await c.env.DB.prepare(
-			`SELECT 1 FROM stripe_subscriptions WHERE user_id = ? AND status IN (${ENTITLING_STATUS_SQL}) AND price_id IN (?, ?) LIMIT 1`
-		)
-			.bind(auth.userId, monthlyPriceId, yearlyPriceId)
-			.first();
-		if (subscription !== null) {
-			return errorResponse(
-				409,
-				"already_subscribed",
-				"This account is already First-Class."
-			);
-		}
 	}
 
 	const secret = c.env.STRIPE_SECRET_KEY;
