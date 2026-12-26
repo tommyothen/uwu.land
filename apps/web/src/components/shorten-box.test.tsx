@@ -188,6 +188,27 @@ describe("ShortenBox submit choreography", () => {
 		expect(screen.getByText("uwu.land/abc12")).toBeInTheDocument();
 	});
 
+	it("releases the landing tween on early reset and accepts the next send", async () => {
+		const { gsap } = await import("gsap");
+		getGsapMock.mockReturnValue(gsap);
+		createLinkMock.mockResolvedValueOnce(link).mockResolvedValueOnce(link);
+		const { container } = render(<ShortenBox />);
+		await submit();
+		await advance(750);
+		await advance(20);
+
+		const card = container.querySelector(".result-card");
+		expect(gsap.getTweensOf(card)).not.toHaveLength(0);
+		fireEvent.click(screen.getByRole("button", { name: "Send another" }));
+		expect(gsap.getTweensOf(card)).toHaveLength(0);
+
+		await advance(250);
+		await submit();
+		await advance(750);
+		expect(createLinkMock).toHaveBeenCalledTimes(2);
+		expect(screen.getByText("uwu.land/abc12")).toBeInTheDocument();
+	});
+
 	it("holds at the await label with a static in-transit line on a slow success", async () => {
 		let resolve!: (value: typeof link) => void;
 		createLinkMock.mockImplementationOnce(
