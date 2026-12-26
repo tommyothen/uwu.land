@@ -24,11 +24,10 @@ import bricolageWoff2 from "@fontsource-variable/bricolage-grotesque/files/brico
 // toggle by delegation so the button works on pages that ship no React.
 const themeScript = `(() => {
 	const root = document.documentElement;
-	try {
-		const stored = localStorage.getItem("uwu-theme");
-		const theme = stored === "dark" || stored === "light" ? stored : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-		root.classList.toggle("dark", theme === "dark");
-	} catch {}
+	let stored;
+	try { stored = localStorage.getItem("uwu-theme"); } catch {}
+	const dark = stored === "dark" || (stored !== "light" && globalThis.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
+	root.classList.toggle("dark", Boolean(dark));
 	document.addEventListener("click", (event) => {
 		if (!event.target.closest?.("[data-theme-toggle]")) return;
 		const dark = root.classList.toggle("dark");
