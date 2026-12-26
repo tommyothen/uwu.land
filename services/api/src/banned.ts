@@ -33,7 +33,10 @@ export async function isBannedHostname(
 	kv: KVNamespace,
 	hostname: string
 ): Promise<boolean> {
-	const labels = hostname.toLowerCase().split(".");
+	const host = hostname.toLowerCase();
+	const labels = host.split(".");
+	if (labels.length < 2) return false;
+	if (labels.length === 2) return (await kv.get(`banned:${host}`)) !== null;
 
 	// Starts at most BAN_WALK_LABELS from the end so the KV reads per create stay
 	// bounded however deep a hostname goes; a ban on a longer suffix never
@@ -41,12 +44,12 @@ export async function isBannedHostname(
 	// typo during incident response is enough) would otherwise block every .com
 	// destination and take link creation down service-wide.
 	const first = Math.max(0, labels.length - BAN_WALK_LABELS);
+	const keys: string[] = [];
 	for (let index = first; index < labels.length - 1; index++) {
-		const candidate = labels.slice(index).join(".");
-		if ((await kv.get(`banned:${candidate}`)) !== null) {
-			return true;
-		}
+		keys.push(`banned:${labels.slice(index).join(".")}`);
 	}
 
-	return false;
+	// One round trip, at the cost of reading every suffix even on an early hit.
+	const bans = await kv.get(keys);
+	return [...bans.values()].some((value) => value !== null);
 }
