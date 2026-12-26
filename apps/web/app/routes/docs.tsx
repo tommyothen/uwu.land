@@ -19,7 +19,7 @@ const ENDPOINTS = [
 		path: "/links",
 		auth: "Optional",
 		notes:
-			"Create a short link. Anonymous callers get random slugs only and must pass a human check."
+			"Create a short link. Anonymous callers get random slugs and a smaller quota without a human check."
 	},
 	{
 		method: "GET",
@@ -202,8 +202,8 @@ export default function DocsPage() {
 
 				<H2 id="link-object">The link object</H2>
 				<p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-					Every endpoint that returns a link, whether a list item or a single{" "}
-					<code>GET</code>, uses this shape:
+					A link returned by a list or detail{" "}
+					<code>GET</code> uses this shape:
 				</p>
 				<Code>{`{
   "slug": "my-link",
@@ -222,7 +222,8 @@ export default function DocsPage() {
 
 				<H2 id="create-a-link">Create a link</H2>
 				<p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-					Anonymous callers may only send <code>url</code>; sending{" "}
+					Anonymous callers can send <code>url</code> and an optional{" "}
+					<code>turnstile_token</code>. Sending{" "}
 					<code>slug</code> or <code>external_ref</code> returns 403{" "}
 					<code>forbidden</code>. With a key or session you can also pick a
 					custom slug and attach an <code>external_ref</code>.
@@ -281,7 +282,7 @@ if (!res.ok) {
 }
 console.log(data.short_url);`}</Code>
 				<p className="mt-3 text-sm text-muted-foreground">
-					A 201 returns the new link object.
+					A 201 returns <code>slug</code>, <code>short_url</code> and <code>url</code>.
 				</p>
 
 				<H2 id="list-links">List your links</H2>
@@ -314,12 +315,11 @@ console.log(data.short_url);`}</Code>
 
 				<H2 id="redirects">Redirects &amp; clicks</H2>
 				<p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-					Short links redirect with HTTP <code>302</code>. Every successful redirect counts
-					one click, including bots and link-preview crawlers, so a link often
-					has a few clicks before anyone opens it. Counting happens in the
-					background, so totals are eventually consistent and may lag a few
-					seconds. Query params on the short URL are not merged into the
-					destination; the stored URL is used unchanged. Unknown slugs redirect
+					Short links redirect with HTTP <code>302</code>. Up to ten redirects per IP and
+					slug count each minute, including bots and link previews. Further
+					redirects still work. Public stats read the live counter. Lists and
+					link details normally catch up within five minutes. Query parameters on the short URL are ignored.
+					The stored URL is used unchanged. Unknown slugs redirect
 					(<code>302</code>) to the 404 page.
 				</p>
 
