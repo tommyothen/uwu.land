@@ -110,19 +110,44 @@ describe("Clerk user webhook", () => {
 		);
 	});
 
-	it("keeps the stored email identity when an update carries no email", async () => {
+	it("records distinct events without rewriting missing or unchanged email identities", async () => {
 		await sendWebhook(userUpsertPayload("user.created", "user_identity", [
-			{ id: "email_primary", email_address: "keep@example.com" }
+			{ id: "email_primary", email_address: "foo@gmail.com" }
 		], "email_primary"));
 
-		await sendWebhook(
-			userUpsertPayload("user.updated", "user_identity", [], "email_primary"),
-			{ id: "msg_no_email_update" }
-		);
+		await env.DB.prepare(
+			`CREATE TRIGGER reject_email_update BEFORE UPDATE OF email_hash ON users
+			 BEGIN SELECT RAISE(ABORT, 'unexpected email update'); END`
+		).run();
+		try {
+			for (const emails of [[], [{ id: "email_primary", email_address: "Foo+bar@gmail.com" }]]) {
+				const response = await sendWebhook(
+					userUpsertPayload("user.updated", "user_identity", emails, "email_primary")
+				);
+				expect(response.status).toBe(200);
+			}
+		} finally {
+			await env.DB.prepare("DROP TRIGGER reject_email_update").run();
+		}
 
+		expect(await drizzle(env.DB).select().from(clerkWebhookEvents)).toHaveLength(3);
 		expect((await findUser("user_identity"))?.emailHash).toBe(
-			await emailIdentityHash("keep@example.com")
+			await emailIdentityHash("foo@gmail.com")
 		);
+	});
+
+	it("fills a missing email identity and replaces it when the email changes", async () => {
+		await sendWebhook(userUpsertPayload("user.created", "user_identity", [], ""));
+		expect((await findUser("user_identity"))?.emailHash).toBeNull();
+
+		for (const email of ["first@example.com", "second@example.com"]) {
+			await sendWebhook(userUpsertPayload("user.updated", "user_identity", [
+				{ id: "email_primary", email_address: email }
+			], "email_primary"));
+			expect((await findUser("user_identity"))?.emailHash).toBe(
+				await emailIdentityHash(email)
+			);
+		}
 	});
 
 	it("derives the deleted owner hash from the user id without storing it", async () => {

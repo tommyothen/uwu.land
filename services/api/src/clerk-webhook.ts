@@ -254,7 +254,10 @@ export async function applyUserUpsertWrites(
 			.bind(event.eventId, event.eventTimestamp, nowMs),
 		db
 			.prepare(
-				"INSERT INTO users (id, tier, created_at, email_hash) SELECT ?, 'free', ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?) ON CONFLICT(id) DO UPDATE SET email_hash = coalesce(excluded.email_hash, users.email_hash)"
+				`INSERT INTO users (id, tier, created_at, email_hash)
+				 SELECT ?, 'free', ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?)
+				 ON CONFLICT(id) DO UPDATE SET email_hash = excluded.email_hash
+				 WHERE excluded.email_hash IS NOT NULL AND excluded.email_hash IS NOT users.email_hash`
 			)
 			.bind(event.userId, nowSeconds, emailHash, event.userId)
 	];
