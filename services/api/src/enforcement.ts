@@ -12,14 +12,14 @@ export interface AbusePolicy {
 export class Enforcement extends DurableObject<Cloudflare.Env> {
 	// A cold instance must check storage. Only this object creates or deletes its tables.
 	private schemaReady: boolean | undefined;
-	#linkQueue: Promise<void> = Promise.resolve();
+	#linkQueue: Promise<unknown> = Promise.resolve();
 
 	/** Dedicated link:<slug> objects serialise KV work while D1 retains retry state. */
-	async reconcileLink(slug: string): Promise<void> {
+	async reconcileLink(slug: string) {
 		const operation = this.#linkQueue.then(() => reconcileLinkState(this.env, slug));
 		// One failed operation must not prevent the next request or cron retry.
 		this.#linkQueue = operation.catch(() => {});
-		await operation;
+		return operation;
 	}
 
 	// The alarm target already written to durable storage, so a fixed window's
