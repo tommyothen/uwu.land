@@ -62,6 +62,28 @@ describe("LinkTable", () => {
 		expect(listLinksMock).not.toHaveBeenCalled();
 	});
 
+	it("keeps a creation ahead of a late first page", async () => {
+		listLinksMock.mockResolvedValueOnce({ links: [rowB] });
+		const { rerender } = render(<LinkTable />);
+		rerender(<LinkTable prepend={rowA} />);
+
+		await screen.findByText("uwu.land/bbbbb");
+		expect(screen.getAllByText(/uwu\.land\//)[0]).toHaveTextContent("uwu.land/aaaaa");
+	});
+
+	it("can fetch the next page after deleting the last visible link", async () => {
+		listLinksMock.mockResolvedValueOnce({ links: [rowA], cursor: "next" })
+			.mockResolvedValueOnce({ links: [rowB] });
+		deleteLinkMock.mockResolvedValueOnce(undefined);
+		const user = userEvent.setup();
+		render(<LinkTable />);
+		await user.click(await screen.findByRole("button", { name: /delete/i }));
+		await user.click(screen.getByRole("button", { name: /confirm/i }));
+		expect(screen.queryByText("uwu.land/aaaaa")).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: /load more/i }));
+		expect(await screen.findByText("uwu.land/bbbbb")).toBeInTheDocument();
+	});
+
 	it("renders rows from the API", async () => {
 		listLinksMock.mockResolvedValueOnce({ links: [rowA, rowB] });
 		render(<LinkTable />);

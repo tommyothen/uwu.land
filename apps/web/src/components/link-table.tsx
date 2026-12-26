@@ -21,6 +21,9 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 	const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
 	const seenPrepend = useRef<LinkSummary | undefined>(undefined);
 
+	// A first page can include a creation that has since been revoked or deleted.
+	const createdDuringLoad = useRef<Set<string> | null>(null);
+
 	useEffect(() => {
 		// Wait for Clerk to resolve the session; getToken() returns null before
 		// isLoaded and would strand the UI on its loading skeleton.
@@ -31,6 +34,8 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 			return;
 		}
 		let cancelled = false;
+		const created = new Set<string>();
+		createdDuringLoad.current = created;
 		(async () => {
 			const token = await getToken();
 			if (cancelled) {
@@ -43,12 +48,19 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 			try {
 				const page = await listLinks(token, undefined);
 				if (!cancelled) {
-					setLinks(page.links);
+					setLinks((current) => [
+						...(current ?? []).filter((row) => created.has(row.slug)),
+						...page.links.filter((row) => !created.has(row.slug))
+					]);
 					setCursor(page.cursor);
 				}
 			} catch (err) {
 				if (!cancelled) {
 					setError(friendlyError(err));
+				}
+			} finally {
+				if (!cancelled) {
+					createdDuringLoad.current = null;
 				}
 			}
 		})();
@@ -60,6 +72,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 	useEffect(() => {
 		if (prepend !== undefined && prepend !== seenPrepend.current) {
 			seenPrepend.current = prepend;
+			createdDuringLoad.current?.add(prepend.slug);
 			setLinks((current) =>
 				current === null
 					? [prepend]
@@ -128,7 +141,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 		);
 	}
 
-	if (links !== null && links.length === 0) {
+	if (links?.length === 0 && cursor === undefined && error === null) {
 		return (
 			<div className="mt-8 flex flex-col items-center gap-4 rounded-xl border border-dashed border-border p-10 text-center">
 				<Stamp size={40} />
