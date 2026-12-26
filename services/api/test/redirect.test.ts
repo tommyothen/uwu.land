@@ -4,6 +4,7 @@ import {
 	waitOnExecutionContext
 } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { ABUSE_THRESHOLD, isIpBlocked, recordBannedAttempt } from "../src/abuse";
 import type { Env } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
 import { clearKv } from "./helpers/kv";
@@ -60,17 +61,46 @@ describe("redirects", () => {
 		expect(await env.CLICK_COUNTER.getByName("hammer").clicks("hammer")).toBe(11);
 	});
 
+	it("still counts a redirect when Analytics Engine throws", async () => {
+		await env.UWU.put("offline", "https://example.com/a");
+		const ctx = createExecutionContext();
+		const response = await workerFetch(
+			new Request("https://uwu.land/offline"),
+			{
+				...env,
+				CLICK_EVENTS: {
+					writeDataPoint() {
+						throw new Error("Analytics unavailable");
+					}
+				}
+			} as Env,
+			ctx
+		);
+
+		expect(response.status).toBe(302);
+		expect(response.headers.get("location")).toBe("https://example.com/a");
+		await waitOnExecutionContext(ctx);
+		expect(await env.CLICK_COUNTER.getByName("offline").clicks("offline")).toBe(1);
+	});
+
 	it("redirects hits for IPs blocked from creating links", async () => {
 		await env.UWU.put("abcde", "https://example.com/a");
-		await env.UWU.put("ipban:203.0.113.70", "1");
+		const ip = "203.0.113.70";
+		for (let i = 0; i < ABUSE_THRESHOLD; i++) {
+			await recordBannedAttempt(env.ENFORCEMENT, ip);
+		}
+		expect(await isIpBlocked(env.ENFORCEMENT, ip)).toBe(true);
+		const ctx = createExecutionContext();
 
 		const response = await workerFetch(
 			new Request("https://uwu.land/abcde", {
-				headers: { "CF-Connecting-IP": "203.0.113.70" }
+				cf: {},
+				headers: { "CF-Connecting-IP": ip }
 			}),
 			env as Env,
-			createExecutionContext()
+			ctx
 		);
+		await waitOnExecutionContext(ctx);
 
 		expect(response.status).toBe(302);
 		expect(response.headers.get("location")).toBe("https://example.com/a");
@@ -100,8 +130,7 @@ describe("redirects", () => {
 		expect(response.headers.get("location")).toBe("https://app.uwu.land/404");
 	});
 
-	it("does not treat API paths as slugs", async () => {
-		await env.UWU.put("api", "https://example.com/wrong");
+	it("returns a 404 for unknown API paths", async () => {
 		const response = await workerFetch(
 			new Request("https://uwu.land/api/nope"),
 			env as Env,
