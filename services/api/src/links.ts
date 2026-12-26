@@ -6,7 +6,7 @@ import {
 	type ListLinksResponse,
 	TIERS
 } from "@uwu/shared";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import type { Context } from "hono";
 import { getDomain } from "tldts";
@@ -259,7 +259,10 @@ export async function listLinks(
 
 	const externalRef = c.req.query("external_ref");
 	const db = drizzle(c.env.DB);
-	const conditions = [eq(linksTable.ownerId, auth.userId)];
+	const conditions = [
+		eq(linksTable.ownerId, auth.userId),
+		ne(linksTable.lifecycleState, "pending_delete")
+	];
 	if (externalRef !== undefined) {
 		conditions.push(eq(linksTable.externalRef, externalRef));
 	}
@@ -742,7 +745,7 @@ async function findLink(dbBinding: D1Database, slug: string) {
 	const [row] = await drizzle(dbBinding)
 		.select({ ...summaryColumns, ownerId: linksTable.ownerId })
 		.from(linksTable)
-		.where(eq(linksTable.slug, slug))
+		.where(and(eq(linksTable.slug, slug), ne(linksTable.lifecycleState, "pending_delete")))
 		.limit(1)
 		.all();
 	return row ?? null;

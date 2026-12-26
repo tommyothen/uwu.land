@@ -354,6 +354,27 @@ describe("owned links CRUD", () => {
 		});
 	});
 
+	it("hides a deleted link from owner reads while cleanup awaits a retry", async () => {
+		const secret = await seedApiKey();
+		const path = "/api/v1/links";
+		const request = (suffix: string, method = "GET") =>
+			workerFetch(authedRequest(path + suffix, secret, method), env, createExecutionContext());
+		await seedLink({ slug: "retiring", createdAt: new Date() });
+		const failure = vi.spyOn(env.ENFORCEMENT, "getByName").mockImplementationOnce(() => {
+			throw new Error("Reconciliation unavailable");
+		});
+		try {
+			expect((await request("/retiring", "DELETE")).status).toBe(204);
+		} finally {
+			failure.mockRestore();
+		}
+
+		expect(await env.DB.prepare("SELECT lifecycle_state FROM links WHERE slug = 'retiring'")
+			.first("lifecycle_state")).toBe("pending_delete");
+		expect((await request("/retiring")).status).toBe(404);
+		await expect((await request("")).json()).resolves.toEqual({ links: [] });
+	});
+
 	it("deletes owned links from D1 and KV but rejects anonymous links", async () => {
 		const secret = await seedApiKey();
 		await seedLink({
