@@ -240,6 +240,36 @@ export async function stripeWebhook(
 		return new Response(null, { status: 200 });
 	}
 
+	// An earlier Checkout can complete after lifetime activation. Schedule
+	// before recording the event so a failed Stripe request remains retryable.
+	// Stripe sends an update for our own change, so ignore the echo.
+	if (
+		rawEvent.type !== "customer.subscription.deleted" &&
+		object?.cancel_at_period_end !== true &&
+		configuredPriceIds(c.env).includes(parsed.priceId) &&
+		await c.env.DB.prepare(
+			`SELECT 1 FROM stripe_lifetime_purchases
+			 WHERE user_id = ? AND status = 'paid' AND price_id IN (?, ?)
+			   AND ? NOT IN (${TERMINAL_STATUS_SQL})
+			   AND NOT EXISTS (
+			     SELECT 1 FROM stripe_subscriptions WHERE id = ?
+			       AND (event_timestamp > ? OR (event_timestamp = ? AND status != 'incomplete'))
+			   ) LIMIT 1`
+		)
+			.bind(
+				userId, ...configuredLifetimePriceIds(c.env), parsed.status,
+				parsed.subscriptionId, parsed.eventTimestamp, parsed.eventTimestamp
+			)
+			.first()
+	) {
+		const secret = c.env.STRIPE_SECRET_KEY;
+		if (!secret || (await cancelStripeSubscription(
+			options.stripeFetch ?? fetch, secret, parsed.subscriptionId, "at_period_end"
+		)) === "failed") {
+			return c.text("Unable to cancel Stripe subscription.", 500);
+		}
+	}
+
 	await applySubscriptionEvent(
 		c.env.DB,
 		c.env,

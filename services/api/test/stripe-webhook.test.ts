@@ -33,6 +33,7 @@ interface StripePayload {
 			id: string;
 			customer: string;
 			status: string;
+			cancel_at_period_end?: boolean;
 			metadata: Record<string, string>;
 			items: { data: Array<{ price: { id: string } }> };
 		};
@@ -1496,6 +1497,29 @@ describe("Stripe lifetime checkout webhook", () => {
 			await drizzle(env.DB).select().from(stripeLifetimePurchases).all()
 		).toHaveLength(1);
 		consoleError.mockRestore();
+	});
+
+	it("retries a late renewal cancellation and ignores the resulting update", async () => {
+		await sendWebhook(sessionPayload({ metadataUserId: "user_test" }));
+		const stripeFetch = vi.fn<typeof fetch>(async () => Response.json({}))
+			.mockResolvedValueOnce(new Response(null, { status: 503 }));
+		const late = payload("customer.subscription.created", "active", {
+			priceId: env.STRIPE_PRICE_ID_YEARLY
+		});
+		expect((await sendInjectedWebhook(late, { stripeFetch })).status).toBe(500);
+		expect(await findSubscription("sub_user_test")).toBeUndefined();
+		expect((await sendInjectedWebhook(late, { stripeFetch })).status).toBe(200);
+		const echo = payload("customer.subscription.updated", "active", {
+			eventTimestamp: 101, priceId: env.STRIPE_PRICE_ID_YEARLY
+		});
+		echo.data.object.cancel_at_period_end = true;
+		expect((await sendInjectedWebhook(echo, { stripeFetch })).status).toBe(200);
+		expect(stripeFetch).toHaveBeenCalledTimes(2);
+		const [url, init] = stripeFetch.mock.calls[1] ?? [];
+		expect(url).toBe("https://api.stripe.com/v1/subscriptions/sub_user_test");
+		expect(init?.method).toBe("POST");
+		expect(String(init?.body)).toBe("cancel_at_period_end=true");
+		expect(await findTier("user_test")).toBe("pro");
 	});
 
 	it("keeps a lifetime holder pro when their subscription is deleted", async () => {
