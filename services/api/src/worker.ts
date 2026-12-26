@@ -77,9 +77,16 @@ export function createApp(options: WorkerOptions = {}): Hono<{ Bindings: Env }> 
 
 	app.use("*", async (c, next) => {
 		await next();
-		c.header("X-Content-Type-Options", "nosniff");
-		c.header("X-Frame-Options", "DENY");
-		c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+		// Once finalised, Hono copies the response on every c.header call.
+		// Only immutable headers (such as Response.redirect) need a copy.
+		try {
+			c.res.headers.set("X-Content-Type-Options", "nosniff");
+		} catch (error) {
+			if (!(error instanceof TypeError)) throw error;
+			c.header("X-Content-Type-Options", "nosniff");
+		}
+		c.res.headers.set("X-Frame-Options", "DENY");
+		c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
 	});
 
 	// The dashboard origin is the only one hardcoded. The dev origin comes from
