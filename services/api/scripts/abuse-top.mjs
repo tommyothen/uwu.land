@@ -1,3 +1,4 @@
+import { canonicalHostname } from "../src/normalize.ts";
 import { d1Rows } from "./wrangler.mjs";
 
 const { days, by } = parseArgs(process.argv.slice(2));
@@ -16,7 +17,7 @@ function topDomains(days) {
 	for (const row of rows) {
 		if (typeof row.url !== "string") continue;
 		try {
-			const hostname = new URL(row.url).hostname.toLowerCase();
+			const hostname = canonicalHostname(new URL(row.url).hostname);
 			const current = totals.get(hostname) ?? {
 				hostname,
 				totalLinks: 0,

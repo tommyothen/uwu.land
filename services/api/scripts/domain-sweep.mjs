@@ -1,4 +1,5 @@
 import { getDomain } from "tldts";
+import { canonicalHostname } from "../src/normalize.ts";
 import { d1Rows, runWrangler } from "./wrangler.mjs";
 
 // Rows read per D1 query. URLs are capped at 2048 characters on input, so even
@@ -19,7 +20,7 @@ export function parseHostname(value) {
 	// URL parsing would quietly reduce `evil.example/path` or `user@evil.example`
 	// to a hostname; an argument like that is more likely a mistake than intent.
 	if (/[/?#@:\\\s]/.test(value) || !URL.canParse(`https://${value}`)) return null;
-	const hostname = new URL(`https://${value}`).hostname;
+	const hostname = canonicalHostname(new URL(`https://${value}`).hostname);
 	return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(hostname) ? hostname : null;
 }
 
@@ -93,7 +94,7 @@ export function markForDeletion(rows) {
 
 function urlIsUnderDomain(url, domain) {
 	if (typeof url !== "string" || !URL.canParse(url)) return false;
-	const hostname = new URL(url).hostname;
+	const hostname = canonicalHostname(new URL(url).hostname);
 	return hostname === domain || hostname.endsWith(`.${domain}`);
 }
 

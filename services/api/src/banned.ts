@@ -27,7 +27,7 @@ export function isBannedPath(pathname: string): boolean {
 	return BANNED_PATHS.has(`/${segments.join("/")}`);
 }
 
-const BAN_WALK_LABELS = 5;
+export const BAN_WALK_LABELS = 5;
 
 export async function isBannedHostname(
 	kv: KVNamespace,
