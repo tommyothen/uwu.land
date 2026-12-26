@@ -550,7 +550,7 @@ export function AccountPanel() {
 				{[0, 1].map((i) => (
 					<Skeleton
 						key={i}
-						className="h-20 animate-pulse rounded-lg bg-secondary"
+						className="h-20 rounded-lg bg-secondary"
 					/>
 				))}
 			</div>

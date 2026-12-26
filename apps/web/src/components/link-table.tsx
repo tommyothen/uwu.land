@@ -121,7 +121,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 				{[0, 1, 2].map((i) => (
 					<Skeleton
 						key={i}
-						className="h-14 animate-pulse rounded-lg bg-secondary"
+						className="h-14 rounded-lg bg-secondary"
 					/>
 				))}
 			</div>

@@ -89,7 +89,7 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 				{[0, 1].map((i) => (
 					<Skeleton
 						key={i}
-						className="h-14 animate-pulse rounded-lg bg-secondary"
+						className="h-14 rounded-lg bg-secondary"
 					/>
 				))}
 			</div>
