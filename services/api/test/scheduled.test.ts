@@ -120,6 +120,8 @@ describe("scheduled maintenance", () => {
 				data: [
 					{
 						id: "sub_orphan",
+						customer: "cus_orphan",
+						items: { data: [{ price: { id: env.STRIPE_PRICE_ID_MONTHLY } }] },
 						object: "subscription",
 						status: "active",
 						metadata: { userId: "user_gone" }
