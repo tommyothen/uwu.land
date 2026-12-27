@@ -58,7 +58,7 @@ export async function sweepDeletedUserSubscriptions(
 	const unlisted = new Set(pending);
 	let startingAfter: string | null = null;
 	for (let page = 0; page < MAX_PAGES; page++) {
-		const listed = await listSubscriptionsPage(stripeFetch, secret, startingAfter)
+		const listed: SubscriptionsPage = await listSubscriptionsPage(stripeFetch, secret, startingAfter)
 			?? { entries: [], hasMore: false };
 		if (unlisted.size) {
 			for (const entry of listed.entries) {
