@@ -1,6 +1,8 @@
 import { configuredPriceIds, TERMINAL_STATUSES } from "./billing-shared";
+import { hashKey } from "./keys";
 import { isRecord } from "./request-utils";
 import { cancelStripeSubscription } from "./stripe-cancel";
+import { claimCustomer } from "./stripe-owner";
 import type { Env } from "./worker";
 
 const PAGE_SIZE = 100;
@@ -23,21 +25,12 @@ export interface SubscriptionSweepResult {
 interface SweepCandidate {
 	subscriptionId: string;
 	customerId: string;
-	userId: string;
+	customerHash: string;
+	userId?: string;
 }
 
-// Reconciliation sweep for any Stripe subscription that outlives our records,
-// most notably the race the stripe webhook cannot close: subscription.created
-// reads isDeletedUser=false, its guarded insert is then blocked by a
-// concurrently-committing deletion, and the resulting live subscription is
-// seen by neither the deletion-time cancel (no local row yet) nor the webhook
-// backstop (the user read as not deleted). Deletion erases the local
-// customer/subscription rows, so the sweep reconciles from Stripe's side: it
-// lists every not-yet-canceled subscription, resolves each metadata.userId
-// (set at checkout) against deleted_users, and cancels the orphans. Listing
-// scales with live subscriptions rather than the never-purged deleted_users
-// table and is read-after-write consistent, unlike the Search API. Re-running
-// is safe: cancelStripeSubscription treats already-canceled as "ok".
+// After webhook retries run out, the erased customer digest can still
+// identify portal subscriptions. Older deletions only have checkout metadata.
 export async function sweepDeletedUserSubscriptions(
 	env: Env,
 	stripeFetch: typeof fetch = fetch
@@ -56,15 +49,42 @@ export async function sweepDeletedUserSubscriptions(
 	}
 
 	const prices = configuredPriceIds(env);
+	// Deletion receipts can be acknowledged by an older Worker. Check the
+	// queue independently, including subscriptions absent from Stripe's list.
+	const queued = await env.DB.prepare(
+		"SELECT subscription_id FROM stripe_pending_cancellations ORDER BY random() LIMIT ?"
+	).bind(PAGE_SIZE).all<{ subscription_id: string }>();
+	const pending = new Set(queued.results.map(row => row.subscription_id));
+	const unlisted = new Set(pending);
 	let startingAfter: string | null = null;
 	for (let page = 0; page < MAX_PAGES; page++) {
-		const listed = await listSubscriptionsPage(
-			stripeFetch,
-			secret,
-			startingAfter
-		);
-		if (listed === null) {
-			return result;
+		const listed: SubscriptionsPage = await listSubscriptionsPage(stripeFetch, secret, startingAfter)
+			?? { entries: [], hasMore: false };
+		if (unlisted.size) {
+			for (const entry of listed.entries) {
+				if (isRecord(entry) && typeof entry.id === "string") unlisted.delete(entry.id);
+			}
+		}
+		if (!listed.hasMore || page === MAX_PAGES - 1) {
+			for (const id of unlisted) {
+				try {
+					const response = await stripeFetch(
+						`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(id)}`,
+						{ headers: { authorization: `Bearer ${secret}` } }
+					);
+					const entry: unknown = await response.json();
+					if (
+						!response.ok || !isRecord(entry) || entry.id !== id ||
+						typeof entry.status !== "string" || !entry.status
+					) {
+						throw new Error("Unable to confirm subscription status.");
+					}
+					listed.entries.push(entry);
+				} catch (error) {
+					console.error("Pending cancellation lookup failed.", { id, error });
+					result.failed++;
+				}
+			}
 		}
 
 		const candidates: SweepCandidate[] = [];
@@ -83,6 +103,10 @@ export async function sweepDeletedUserSubscriptions(
 				typeof entry.status === "string" &&
 				terminalStatuses.has(entry.status)
 			) {
+				if (pending.has(entry.id)) {
+					await env.DB.prepare("DELETE FROM stripe_pending_cancellations WHERE subscription_id = ?")
+						.bind(entry.id).run();
+				}
 				continue;
 			}
 			const metadata = isRecord(entry.metadata) ? entry.metadata : null;
@@ -91,17 +115,34 @@ export async function sweepDeletedUserSubscriptions(
 			const item = items && Array.isArray(items.data) ? items.data[0] : null;
 			const price = isRecord(item) && isRecord(item.price) ? item.price.id : null;
 			if (
-				typeof userId !== "string" || !userId ||
 				typeof entry.customer !== "string" || !entry.customer ||
 				typeof price !== "string" || !price || !prices.includes(price)
 			) {
 				result.skipped++;
 				continue;
 			}
-			candidates.push({ subscriptionId: entry.id, customerId: entry.customer, userId });
+			candidates.push({
+				subscriptionId: entry.id,
+				customerId: entry.customer,
+				customerHash: await hashKey(entry.customer),
+				userId: typeof userId === "string" && userId ? userId : undefined
+			});
 		}
 
-		for (const subscriptionId of await orphanIds(env.DB, candidates)) {
+		const possible = await possibleOrphans(env.DB, candidates);
+		for (const candidate of candidates) {
+			const { subscriptionId, customerId, userId } = candidate;
+			if (!possible.has(subscriptionId)) {
+				if (!userId) result.skipped++;
+				continue;
+			}
+			try {
+				if (await claimCustomer(env.DB, customerId, userId) !== null) continue;
+			} catch (error) {
+				console.error("Unable to settle subscription ownership.", { subscriptionId, error });
+				result.failed++;
+				continue;
+			}
 			result.orphaned++;
 			const outcome = await cancelStripeSubscription(
 				stripeFetch,
@@ -109,6 +150,8 @@ export async function sweepDeletedUserSubscriptions(
 				subscriptionId
 			);
 			if (outcome === "ok") {
+				await env.DB.prepare("DELETE FROM stripe_pending_cancellations WHERE subscription_id = ?")
+					.bind(subscriptionId).run();
 				result.cancelled++;
 			} else {
 				result.failed++;
@@ -171,21 +214,14 @@ async function listSubscriptionsPage(
 	return { entries: payload.data, hasMore: payload.has_more === true };
 }
 
-// Keep the whole page in one bind parameter. Deletion erases local rows,
-// so use checkout metadata only when no surviving owner contradicts it.
-async function orphanIds(db: D1Database, candidates: SweepCandidate[]) {
-	if (candidates.length === 0) {
-		return [];
-	}
-	const { results } = await db
-		.prepare(
-			`SELECT value ->> '$.subscriptionId' AS id FROM json_each(?)
-			 JOIN deleted_users d ON d.user_id = value ->> '$.userId'
-			 LEFT JOIN stripe_customers c ON c.customer_id = value ->> '$.customerId'
-			 LEFT JOIN stripe_subscriptions s ON s.id = value ->> '$.subscriptionId'
-			 WHERE COALESCE(c.user_id, s.user_id, d.user_id) = d.user_id`
-		)
-		.bind(JSON.stringify(candidates))
-		.all<{ id: string }>();
-	return results.map((row) => row.id);
+// One query per page, reserving individual ownership checks for possible deletions.
+async function possibleOrphans(db: D1Database, candidates: SweepCandidate[]) {
+	if (!candidates.length) return new Set<string>();
+	const { results } = await db.prepare(
+		`SELECT j.value ->> '$.subscriptionId' AS id FROM json_each(?) j
+		 LEFT JOIN deleted_users d ON d.user_id = j.value ->> '$.userId'
+		 LEFT JOIN stripe_customer_owners o ON o.customer_hash = j.value ->> '$.customerHash'
+		 WHERE d.user_id IS NOT NULL OR (o.customer_hash IS NOT NULL AND o.user_id IS NULL)`
+	).bind(JSON.stringify(candidates)).all<{ id: string }>();
+	return new Set(results.map(row => row.id));
 }

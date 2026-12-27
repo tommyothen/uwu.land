@@ -8,9 +8,9 @@ import {
 	TERMINAL_STATUSES
 } from "./billing-shared";
 import { bufferToHex } from "./crypto-utils";
-import { isDeletedUser } from "./deletion";
 import { declaredBodyTooLarge, isRecord, readJson } from "./request-utils";
 import { cancellableSubscriptions, cancelStripeSubscription } from "./stripe-cancel";
+import { claimCustomer } from "./stripe-owner";
 import {
 	chargeSubscriptionId,
 	fullyRefunded,
@@ -58,9 +58,6 @@ interface SubscriptionEvent extends ParsedSubscriptionEvent {
 	userId: string;
 }
 
-// The deleted_users guard is folded into each upsert (INSERT ... SELECT ...
-// WHERE NOT EXISTS) so the write itself is atomic against a deletion
-// committing after the isDeletedUser fast path in stripeWebhook.
 // Stripe timestamps are whole seconds, and a Checkout subscription routinely
 // emits `created` (incomplete) and `updated` (active) inside the same one, in
 // either delivery order. That is the one tie we can order: `incomplete` is only
@@ -147,40 +144,21 @@ export async function stripeWebhook(
 		return c.text("Invalid webhook payload.", 400);
 	}
 
-	const [existing, existingCustomer] = await Promise.all([
-		c.env.DB.prepare(
-			"SELECT user_id FROM stripe_subscriptions WHERE id = ?"
-		)
-			.bind(parsed.subscriptionId)
-			.first<{ user_id: string }>(),
-		c.env.DB.prepare(
-			"SELECT user_id FROM stripe_customers WHERE customer_id = ?"
-		)
-			.bind(parsed.customerId)
-			.first<{ user_id: string }>()
-	]);
-	const metadata = object !== null && isRecord(object.metadata)
-		? object.metadata
-		: null;
-	const metadataUserId = metadata?.userId;
-	const validMetadataUserId =
-		typeof metadataUserId === "string" && metadataUserId.length > 0
-			? metadataUserId
-			: undefined;
-	const conflictingCustomer = validMetadataUserId !== undefined &&
-		existingCustomer !== null && validMetadataUserId !== existingCustomer.user_id;
-	if (conflictingCustomer) {
+	const metadata = object !== null && isRecord(object.metadata) ? object.metadata : null;
+	const claim = typeof metadata?.userId === "string" && metadata.userId ? metadata.userId : undefined;
+	const existing = await c.env.DB.prepare("SELECT user_id, customer_id FROM stripe_subscriptions WHERE id = ?")
+		.bind(parsed.subscriptionId).first<{ user_id: string; customer_id: string }>();
+	if (existing && existing.customer_id !== parsed.customerId) {
+		return c.text("Inconsistent subscription customer.", 500);
+	}
+	const userId = await claimCustomer(c.env.DB, parsed.customerId, existing?.user_id ?? claim);
+	if (claim && userId && claim !== userId) {
 		console.warn("Stripe subscription metadata conflicts with customer mapping.", {
 			eventId: parsed.eventId,
 			subscriptionId: parsed.subscriptionId,
 			customerId: parsed.customerId
 		});
 	}
-	// A second customer for the same account can have no mapping. In that
-	// case the tracked owner must still win over stale checkout metadata.
-	const userId = validMetadataUserId === undefined
-		? existing?.user_id ?? existingCustomer?.user_id
-		: existingCustomer?.user_id ?? existing?.user_id ?? validMetadataUserId;
 	if (userId === undefined) {
 		// Nothing links this subscription to an account. For anything other than
 		// a cancellation that means money is moving with no entitlement behind
@@ -199,57 +177,26 @@ export async function stripeWebhook(
 		return new Response(null, { status: 200 });
 	}
 
-	if (await isDeletedUser(c.env.DB, userId)) {
-		// Deletion already cancelled what it could, and a late subscription
-		// event must not resurrect the users/customers/subscriptions rows. But
-		// a Checkout session completed after the deletion creates a live
-		// subscription with no account behind it, so a non-cancellation event
-		// here is the backstop's cue to cancel that subscription in Stripe.
-		// On a cancel failure we fail closed with a 500 and do NOT record the
-		// event: the replay check above keys off the recorded row, so Stripe's
-		// retry re-runs this branch and re-attempts the cancel. (Accepted
-		// residual: the single first-invoice charge taken at checkout
-		// completion is not refunded, and sessions are not expired here.)
-		if (
-			rawEvent.type !== "customer.subscription.deleted" &&
-			configuredPriceIds(c.env).includes(parsed.priceId) &&
-			!TERMINAL_STATUSES.some((status) => status === parsed.status)
-		) {
-			const stripeSecret = c.env.STRIPE_SECRET_KEY;
-			if (stripeSecret === undefined || stripeSecret.length === 0) {
-				// We cannot act without a key, and a 500 would just make Stripe
-				// retry forever; log loudly and acknowledge instead.
-				console.error(
-					"deleted user's subscription could not be cancelled: STRIPE_SECRET_KEY unset",
-					{ subscriptionId: parsed.subscriptionId }
-				);
-			} else if (
-				(await cancelStripeSubscription(
-					options.stripeFetch ?? fetch,
-					stripeSecret,
-					parsed.subscriptionId
-				)) === "failed"
-			) {
-				return c.text("Unable to cancel Stripe subscription.", 500);
-			}
-		}
-		// Mark the event processed so redelivery stays a no-op.
-		await c.env.DB.prepare(
-			"INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING"
-		)
-			.bind(parsed.eventId, parsed.eventTimestamp, Date.now())
-			.run();
+	const cancelled = rawEvent.type === "customer.subscription.deleted";
+	if (userId !== null && await applySubscriptionEvent(
+		c.env, { ...parsed, userId }, cancelled, existing?.user_id
+	)) {
 		return new Response(null, { status: 200 });
 	}
 
-	await applySubscriptionEvent(
-		c.env.DB,
-		c.env,
-		{ ...parsed, userId },
-		rawEvent.type === "customer.subscription.deleted",
-		existing?.user_id,
-		existingCustomer?.user_id ?? userId
-	);
+	// Deletion won. The customer digest survives erasure, so even a portal
+	// event without metadata can be retried until Stripe accepts the cancel.
+	if (!cancelled && configuredPriceIds(c.env).includes(parsed.priceId) &&
+		!TERMINAL_STATUSES.some((status) => status === parsed.status)) {
+		const secret = c.env.STRIPE_SECRET_KEY;
+		if (!secret) console.error("Cannot cancel a deleted user's subscription without a Stripe key.");
+		if (!secret || await cancelStripeSubscription(
+			options.stripeFetch ?? fetch, secret, parsed.subscriptionId
+		) === "failed") {
+			return c.text("Unable to cancel Stripe subscription.", 500);
+		}
+	}
+	await recordWebhookEvent(c.env.DB, parsed.eventId, parsed.eventTimestamp);
 	return new Response(null, { status: 200 });
 }
 
@@ -344,27 +291,25 @@ function parseSubscriptionEvent(
 	};
 }
 
-// The write half of a subscription event. A deletion can commit between the
-// isDeletedUser fast path in stripeWebhook and this batch, so every row
-// creation folds the deleted_users guard into the statement itself and cannot
-// resurrect a deleted account. Exported so the race test can run it with the
-// deletion already committed.
-export async function applySubscriptionEvent(
-	db: D1Database,
+// Check deletion and write the receipt in the same transaction as the
+// subscription. If deletion won, leave the event retryable for cancellation.
+async function applySubscriptionEvent(
 	env: Env,
 	event: SubscriptionEvent,
 	isDeleted: boolean,
-	oldUserId: string | undefined,
-	customerMappingUserId: string
-): Promise<void> {
+	oldUserId: string | undefined
+): Promise<boolean> {
+	const db = env.DB;
 	const nowMs = Date.now();
 	const nowSeconds = Math.floor(nowMs / 1000);
 	const statements = [
 		db
 			.prepare(
-				"INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING"
+				`INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at)
+				 SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?)
+				 ON CONFLICT (id) DO NOTHING`
 			)
-			.bind(event.eventId, event.eventTimestamp, nowMs),
+			.bind(event.eventId, event.eventTimestamp, nowMs, event.userId),
 		db
 			.prepare(
 				"INSERT INTO users (id, tier, created_at) SELECT ?, 'free', ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?) ON CONFLICT (id) DO NOTHING"
@@ -374,12 +319,7 @@ export async function applySubscriptionEvent(
 			.prepare(
 				"INSERT INTO stripe_customers (user_id, customer_id, created_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?) ON CONFLICT (user_id) DO NOTHING"
 			)
-			.bind(
-				customerMappingUserId,
-				event.customerId,
-				nowSeconds,
-				customerMappingUserId
-			),
+			.bind(event.userId, event.customerId, nowSeconds, event.userId),
 		db
 			.prepare(
 				isDeleted ? UPSERT_SUBSCRIPTION_DELETED : UPSERT_SUBSCRIPTION_STRICT
@@ -399,7 +339,9 @@ export async function applySubscriptionEvent(
 	if (oldUserId !== undefined && oldUserId !== event.userId) {
 		statements.push(tierRecomputeStatement(db, env, oldUserId));
 	}
-	await db.batch(statements);
+	const [receipt] = await db.batch(statements);
+	return receipt?.meta.changes !== 0 ||
+		await db.prepare("SELECT 1 FROM stripe_webhook_events WHERE id = ?").bind(event.eventId).first() !== null;
 }
 
 // Recomputes a single user's tier from D1, the source of truth: `pro` iff an
@@ -429,9 +371,7 @@ function tierRecomputeStatement(
 		);
 }
 
-// Records a webhook event so redelivery of the same event id stays a no-op.
-// Used by the lifetime handler's "not ours / unattributable / refunded"
-// acknowledgements. The subscription path inlines its own equivalent.
+// Record success only after any required Stripe action has completed.
 async function recordWebhookEvent(
 	db: D1Database,
 	eventId: string,
@@ -512,40 +452,7 @@ async function handleCheckoutSessionCompleted(
 		return new Response(null, { status: 200 });
 	}
 
-	// Attribution mirrors the subscription path: the customer mapping we
-	// recorded at an earlier checkout overrides conflicting session metadata,
-	// and otherwise explicit metadata, then the client reference, then the
-	// mapping. A conflicting claim must not reach the batch below either: its
-	// stripe_customers insert would hit the customer_id unique index on every
-	// redelivery, and the buyer would never be entitled.
-	const mapping =
-		customer === undefined
-			? null
-			: await c.env.DB.prepare(
-					"SELECT user_id FROM stripe_customers WHERE customer_id = ?"
-				)
-					.bind(customer)
-					.first<{ user_id: string }>();
 	const claimedUserId = metadataUserId ?? clientReferenceId;
-	const conflictingCustomer =
-		claimedUserId !== undefined &&
-		mapping !== null &&
-		claimedUserId !== mapping.user_id;
-	if (conflictingCustomer) {
-		console.warn("Stripe checkout metadata conflicts with customer mapping.", {
-			eventId,
-			sessionId,
-			customerId: customer
-		});
-	}
-	const userId = conflictingCustomer
-		? mapping.user_id
-		: (claimedUserId ?? mapping?.user_id);
-	if (userId === undefined) {
-		await recordWebhookEvent(c.env.DB, eventId, eventTimestamp);
-		return new Response(null, { status: 200 });
-	}
-
 	// A fully discounted session takes no payment, so Stripe creates no payment
 	// intent and there is nothing to record against. Reachable only by a
 	// 100%-off promotion code on the lifetime price, which we cannot honour:
@@ -555,7 +462,7 @@ async function handleCheckoutSessionCompleted(
 	if (paymentIntent === undefined && amountTotal === 0) {
 		console.error(
 			"Lifetime session was fully discounted, so it cannot be recorded. Entitle this user manually.",
-			{ sessionId, userId }
+			{ sessionId, userId: claimedUserId }
 		);
 		await recordWebhookEvent(c.env.DB, eventId, eventTimestamp);
 		return new Response(null, { status: 200 });
@@ -565,6 +472,25 @@ async function handleCheckoutSessionCompleted(
 	// a business case.
 	if (paymentIntent === undefined || customer === undefined) {
 		return c.text("Invalid webhook payload.", 400);
+	}
+
+	// A second event for a completed session must not change renewals again.
+	const completed = await c.env.DB.prepare(
+		"SELECT 1 FROM stripe_lifetime_purchases WHERE id = ? OR payment_intent_id = ?"
+	).bind(sessionId, paymentIntent).first();
+	if (completed) {
+		await recordWebhookEvent(c.env.DB, eventId, eventTimestamp);
+		return new Response(null, { status: 200 });
+	}
+	const userId = await claimCustomer(c.env.DB, customer, claimedUserId);
+	if (userId === undefined) {
+		await recordWebhookEvent(c.env.DB, eventId, eventTimestamp);
+		return new Response(null, { status: 200 });
+	}
+	if (claimedUserId && userId && claimedUserId !== userId) {
+		console.warn("Stripe checkout metadata conflicts with customer mapping.", {
+			eventId, sessionId, customerId: customer
+		});
 	}
 
 	// A deletion can win either before the lookup or inside the final batch.
@@ -590,7 +516,7 @@ async function handleCheckoutSessionCompleted(
 		await recordWebhookEvent(c.env.DB, eventId, eventTimestamp);
 		return new Response(null, { status: 200 });
 	};
-	if (await isDeletedUser(c.env.DB, userId)) {
+	if (userId === null) {
 		return refundDeletedPayment();
 	}
 
@@ -642,7 +568,10 @@ async function handleCheckoutSessionCompleted(
 				{ userId }
 			);
 		} else {
-			for (const { id } of liveSubscriptions.results) {
+			for (const { id, customer_id } of liveSubscriptions.results) {
+				if (customer_id !== customer && await claimCustomer(c.env.DB, customer_id, userId) !== userId) {
+					continue;
+				}
 				// A reversal can commit during the Stripe lookup or a previous
 				// cancellation. Check again before stopping each renewal.
 				const latest = await readPurchase.first<PurchaseStatus>("status");
@@ -669,9 +598,7 @@ async function handleCheckoutSessionCompleted(
 
 	const nowMs = Date.now();
 	const nowSeconds = Math.floor(nowMs / 1000);
-	// Single batch, guarded like applySubscriptionEvent: a deletion committing
-	// after the isDeletedUser fast path must not resurrect any row, so the
-	// deleted_users guard is folded into every write.
+	// Deletion may have committed while Stripe was processing the upgrade.
 	const [receipt] = await c.env.DB.batch([
 		c.env.DB.prepare(
 			`INSERT INTO stripe_webhook_events (id, event_timestamp, processed_at)
@@ -682,11 +609,6 @@ async function handleCheckoutSessionCompleted(
 			"INSERT INTO users (id, tier, created_at) SELECT ?, 'free', ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?) ON CONFLICT (id) DO NOTHING"
 		).bind(userId, nowSeconds, userId),
 		c.env.DB.prepare(
-			// Only user_id conflicts are ignored, as on the subscription path. A
-			// customer_id conflict means another account's mapping landed after
-			// the read above, so the batch must roll back rather than entitle the
-			// stale claimant: the 500 has Stripe redeliver, and the retry reads the
-			// mapping and attributes the purchase to its owner.
 			"INSERT INTO stripe_customers (user_id, customer_id, created_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?) ON CONFLICT (user_id) DO NOTHING"
 		).bind(userId, customer, nowSeconds, userId),
 		c.env.DB.prepare(

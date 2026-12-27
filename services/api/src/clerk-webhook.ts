@@ -1,9 +1,11 @@
 import { verifyWebhook, type WebhookEvent } from "@clerk/backend/webhooks";
 import type { Context } from "hono";
+import { configuredPriceIds } from "./billing-shared";
 import { emailIdentityHash } from "./identity";
 import { hashKey } from "./keys";
 import { declaredBodyTooLarge, isRecord } from "./request-utils";
-import { cancellableSubscriptions, cancelStripeSubscription } from "./stripe-cancel";
+import { CANCELLABLE_SUBSCRIPTIONS, cancelStripeSubscription } from "./stripe-cancel";
+import { claimCustomer } from "./stripe-owner";
 import type { Env } from "./worker";
 
 const RELEVANT_EVENT_TYPES = new Set([
@@ -67,31 +69,18 @@ export async function clerkWebhook(
 	if (event === null) {
 		return c.text("Invalid user webhook payload.", 400);
 	}
-	if (replay !== null) {
-		if (event.type !== "user.deleted") {
-			return c.text("Invalid user webhook payload.", 400);
-		}
-		await finishDeletion(c.env, event);
-		return new Response(null, { status: 200 });
-	}
 	if (event.type !== "user.deleted") {
+		if (replay !== null) return c.text("Invalid user webhook payload.", 400);
 		await applyUserUpsertEvent(c.env.DB, event);
 		return new Response(null, { status: 200 });
 	}
-	if (
-		!(await cancelUserSubscriptions(
-			c.env,
-			options.stripeFetch ?? fetch,
-			event.userId
-		))
-	) {
-		return c.text("Unable to cancel Stripe subscriptions.", 500);
-	}
-	if (await applyUserDeletedEvent(c.env.DB, event)) {
-		await finishDeletion(c.env, event);
-	} else {
+	if (replay === null && !await applyUserDeletedEvent(c.env, event)) {
 		return c.text("Concurrent deletion. Retry to confirm cleanup.", 503);
 	}
+	if (!await cancelPendingSubscriptions(c.env, options.stripeFetch ?? fetch, event.eventId)) {
+		return c.text("Unable to cancel Stripe subscriptions.", 500);
+	}
+	await finishDeletion(c.env, event);
 	return new Response(null, { status: 200 });
 }
 
@@ -222,9 +211,19 @@ async function commitEvent(db: D1Database, eventId: string, statements: D1Prepar
 }
 
 async function applyUserDeletedEvent(
-	db: D1Database,
+	env: Env,
 	event: UserDeletedEvent
 ): Promise<boolean> {
+	const db = env.DB;
+	// Older rows predate customer claims. New writers always claim first.
+	const customers = await db.prepare(
+		`SELECT customer_id FROM stripe_customers WHERE user_id = ?1
+		 UNION SELECT customer_id FROM stripe_subscriptions WHERE user_id = ?1
+		 UNION SELECT customer_id FROM stripe_lifetime_purchases WHERE user_id = ?1`
+	).bind(event.userId).all<{ customer_id: string }>();
+	for (const { customer_id } of customers.results) {
+		await claimCustomer(db, customer_id, event.userId);
+	}
 	const nowMs = Date.now();
 	const nowSeconds = Math.floor(nowMs / 1000);
 	const statements = [
@@ -244,6 +243,13 @@ async function applyUserDeletedEvent(
 			)
 			.bind(await deletedOwnerHash(event.userId), event.userId),
 		db.prepare("DELETE FROM api_keys WHERE user_id = ?").bind(event.userId),
+		// Capture the final list in the erasure transaction. A later subscription
+		// will see the deletion marker in its own write and cancel itself.
+		db.prepare(
+			`INSERT INTO stripe_pending_cancellations (event_id, subscription_id)
+			 SELECT ?, id FROM (${CANCELLABLE_SUBSCRIPTIONS})`
+		).bind(event.eventId, event.userId, ...configuredPriceIds(env)),
+		db.prepare("UPDATE stripe_customer_owners SET user_id = NULL WHERE user_id = ?").bind(event.userId),
 		db
 			.prepare("DELETE FROM stripe_subscriptions WHERE user_id = ?")
 			.bind(event.userId),
@@ -280,32 +286,25 @@ async function finishDeletion(env: Env, event: UserDeletedEvent): Promise<void> 
 		.bind(event.eventId).run();
 }
 
-async function cancelUserSubscriptions(
+async function cancelPendingSubscriptions(
 	env: Env,
 	stripeFetch: typeof fetch,
-	userId: string
+	eventId: string
 ): Promise<boolean> {
 	const secret = env.STRIPE_SECRET_KEY;
-	const subscriptions = await cancellableSubscriptions(env, userId);
-	if (secret === undefined || secret.length === 0) {
-		if (subscriptions.results.length === 0) {
-			return true;
-		}
-		console.error(
-			"STRIPE_SECRET_KEY is unset; cannot cancel subscriptions for deleted user."
-		);
-		return false;
-	}
-
-	for (const subscription of subscriptions.results) {
-		const result = await cancelStripeSubscription(
-			stripeFetch,
-			secret,
-			subscription.id
-		);
-		if (result === "failed") {
+	const { results } = await env.DB.prepare(
+		"SELECT subscription_id FROM stripe_pending_cancellations WHERE event_id = ?"
+	).bind(eventId).all<{ subscription_id: string }>();
+	for (const { subscription_id } of results) {
+		if (!secret) {
+			console.error("Cannot cancel subscriptions for deleted user without a Stripe key.");
 			return false;
 		}
+		if (await cancelStripeSubscription(stripeFetch, secret, subscription_id) === "failed") {
+			return false;
+		}
+		await env.DB.prepare("DELETE FROM stripe_pending_cancellations WHERE subscription_id = ?")
+			.bind(subscription_id).run();
 	}
 	return true;
 }

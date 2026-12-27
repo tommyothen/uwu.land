@@ -17,6 +17,7 @@ import { errorResponse } from "./errors";
 import { DurableObjectFixedWindow } from "./rate-limit";
 import { isRecord, readJson, requireSession } from "./request-utils";
 import { readStripeError } from "./stripe-error";
+import { claimCustomer } from "./stripe-owner";
 import type { Env } from "./worker";
 
 const ACCOUNT_URL = "https://app.uwu.land/dashboard/account";
@@ -273,7 +274,8 @@ export async function findOrCreateCustomer(
 		new URLSearchParams({ "metadata[userId]": userId })
 	);
 	const customerId = customer?.id;
-	if (typeof customerId !== "string" || customerId.length === 0) {
+	if (typeof customerId !== "string" || customerId.length === 0 ||
+		await claimCustomer(db, customerId, userId) !== userId) {
 		return null;
 	}
 	// The deleted_users guard is folded into the insert so it is atomic
@@ -282,7 +284,7 @@ export async function findOrCreateCustomer(
 	// aborts without handing back a session. Accepted residual: a checkout
 	// session ISSUED before deletion can still be completed on Stripe's side;
 	// the stripe webhook blackholes subscription events for deleted users (no
-	// service is granted) and cancelUserSubscriptions covers tracked
+	// service is granted) and cancelPendingSubscriptions covers tracked
 	// subscriptions, so we do not try to expire Stripe sessions here.
 	await db
 		.prepare(

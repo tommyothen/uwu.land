@@ -9,6 +9,7 @@ import {
 	DELETION_RECORD_COPY,
 	emailIdentityHash,
 	fetchAllStripeInvoices,
+	fetchCustomerHashes,
 	fetchLifetimePurchases,
 	formatTimestamp,
 	isClerkUserId,
@@ -169,6 +170,22 @@ test("fetchLifetimePurchases returns only the subject's rows, timestamps formatt
 			purchased_at: "2026-07-15T00:00:00.000Z"
 		}
 	]);
+});
+
+test("fetchCustomerHashes returns every customer linked to the subject alone", () => {
+	const store = [
+		{ customer_hash: "hash_main", user_id: "user_subject" },
+		{ customer_hash: "hash_other", user_id: "user_other" },
+		{ customer_hash: "hash_second", user_id: "user_subject" },
+		{ customer_hash: "hash_closed", user_id: null }
+	];
+	const fetchRows = (sql) => {
+		const match = sql.match(/WHERE user_id = '([^']+)'/);
+		assert.notEqual(match, null, `no user_id filter in: ${sql}`);
+		return store.filter((row) => row.user_id === match[1]);
+	};
+
+	assert.deepEqual(fetchCustomerHashes("user_subject", fetchRows), ["hash_main", "hash_second"]);
 });
 
 test("billingIncompleteReasons flags exactly the unfetchable Stripe cases", () => {
