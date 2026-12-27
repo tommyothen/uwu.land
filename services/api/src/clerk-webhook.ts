@@ -152,9 +152,16 @@ async function applyUserUpsertEvent(
 			.bind(event.eventId, event.eventTimestamp, nowMs),
 		db
 			.prepare(
-				"INSERT INTO users (id, tier, created_at, email_hash) SELECT ?, 'free', ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?) ON CONFLICT(id) DO UPDATE SET email_hash = coalesce(excluded.email_hash, users.email_hash)"
+				// Signed timestamps order identity changes. On a tie keep the first
+				// accepted email. An empty update carries no identity information.
+				`INSERT INTO users (id, tier, created_at, email_hash, email_event_timestamp)
+				 SELECT ?, 'free', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM deleted_users WHERE user_id = ?)
+				 ON CONFLICT(id) DO UPDATE SET
+					email_hash = excluded.email_hash, email_event_timestamp = excluded.email_event_timestamp
+				 WHERE excluded.email_hash IS NOT NULL AND
+					(users.email_event_timestamp IS NULL OR excluded.email_event_timestamp > users.email_event_timestamp)`
 			)
-			.bind(event.userId, nowSeconds, emailHash, event.userId)
+			.bind(event.userId, nowSeconds, emailHash, emailHash === null ? null : event.eventTimestamp, event.userId)
 	];
 	if (event.type === "user.created" && emailHash !== null) {
 		statements.push(

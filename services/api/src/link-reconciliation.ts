@@ -2,7 +2,7 @@ import { links } from "@uwu/db/schema";
 import { and, asc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { isBannedHostname, isBannedPath } from "./banned";
-import { canonicalHostname } from "./normalize";
+import { canonicalHostname, hasBannedHost } from "./normalize";
 import type { Env } from "./worker";
 
 type LinkRow = typeof links.$inferSelect;
@@ -140,10 +140,4 @@ export async function markDomainLinksForDeletion(db: D1Database, domains: readon
 		if (last === undefined || page.length < SWEEP_PAGE_SIZE) return marked;
 		cursor = last.slug;
 	}
-}
-
-function hasBannedHost(url: string, banned: ReadonlySet<string>): boolean {
-	if (!URL.canParse(url)) return false;
-	const labels = canonicalHostname(new URL(url).hostname).split(".");
-	return labels.some((_label, index) => banned.has(labels.slice(index).join(".")));
 }

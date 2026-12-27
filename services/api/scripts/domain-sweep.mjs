@@ -1,5 +1,5 @@
 import { getDomain } from "tldts";
-import { canonicalHostname } from "../src/normalize.ts";
+import { canonicalHostname, hasBannedHost } from "../src/normalize.ts";
 import { d1Changes, d1Rows } from "./wrangler.mjs";
 
 // Rows read per D1 query. URLs are capped at 2048 characters on input, so even
@@ -8,8 +8,6 @@ import { d1Changes, d1Rows } from "./wrangler.mjs";
 const PAGE_SIZE = 200;
 // Keeps each UPDATE well under D1's 100 KB statement limit.
 const MAX_STATEMENT_LENGTH = 90_000;
-// Hostnames per sweep query; at most a few KB of instr() clauses.
-const DOMAINS_PER_QUERY = 50;
 
 /**
  * Turns an operator's DOMAIN argument into the hostname the worker sees, so a
@@ -38,23 +36,20 @@ export function parseBannableDomain(value) {
 
 // Use slug keysets because each update removes rows from the next page.
 export function* linkPagesOnDomains(domains) {
-	for (let index = 0; index < domains.length; index += DOMAINS_PER_QUERY) {
-		const group = domains.slice(index, index + DOMAINS_PER_QUERY);
-		// instr() only narrows the scan; the parsed hostname decides. Not LIKE:
-		// D1 refuses LIKE patterns over 50 bytes, and feed hosts run longer.
-		const matches = group.map((domain) => `instr(lower(url), '${sqlLiteral(domain)}') > 0`).join(" OR ");
-		let after = "";
-		for (;;) {
-			const page = d1Rows(
-				`SELECT slug, url FROM links WHERE lifecycle_state IN ('active', 'pending_publish') AND (${matches}) AND slug > '${sqlLiteral(after)}' ORDER BY slug LIMIT ${PAGE_SIZE}`
-			);
-			yield page.filter(
-				(row) => typeof row.slug === "string" && group.some((domain) => urlIsUnderDomain(row.url, domain))
-			);
-			const last = page.at(-1)?.slug;
-			if (page.length < PAGE_SIZE || typeof last !== "string") break;
-			after = last;
-		}
+	const banned = new Set(domains);
+	if (banned.size === 0) return;
+	let after = "";
+	for (;;) {
+		// Only the URL parser can recognise all spellings of a hostname.
+		const page = d1Rows(
+			`SELECT slug, url FROM links WHERE lifecycle_state IN ('active', 'pending_publish') AND slug > '${sqlLiteral(after)}' ORDER BY slug LIMIT ${PAGE_SIZE}`
+		);
+		yield page.filter(({ slug, url }) =>
+			typeof slug === "string" && typeof url === "string" && hasBannedHost(url, banned)
+		);
+		const last = page.at(-1)?.slug;
+		if (page.length < PAGE_SIZE || typeof last !== "string") return;
+		after = last;
 	}
 }
 
@@ -87,12 +82,6 @@ function markForDeletion(rows) {
 	}
 	flush();
 	return marked;
-}
-
-function urlIsUnderDomain(url, domain) {
-	if (typeof url !== "string" || !URL.canParse(url)) return false;
-	const hostname = canonicalHostname(new URL(url).hostname);
-	return hostname === domain || hostname.endsWith(`.${domain}`);
 }
 
 function sqlLiteral(value) {
