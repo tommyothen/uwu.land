@@ -221,15 +221,17 @@ describe("ShortenBox submit choreography", () => {
 		expect(document.activeElement).toBe(input);
 	});
 
-	it("shows the API's reason for refusing a destination", async () => {
-		createLinkMock.mockRejectedValueOnce(
-			new UwuApiError({ status: 403, code: "forbidden", message: "Sign in to create this link." })
-		);
+	it.each([
+		[403, "forbidden", "Sign in to create this link."],
+		[403, "ip_blocked", "This IP address is temporarily blocked."],
+		[503, "publication_pending", "Check GET /api/v1/links/reserved1 instead of creating the link again."],
+		[503, "publication_pending", "Each anonymous retry counts towards your daily limit."]
+	] as const)("preserves the API's %i %s advice", async (status, code, message) => {
+		createLinkMock.mockRejectedValueOnce(new UwuApiError({ status, code, message }));
 		render(<ShortenBox />);
 		await submit();
 		await advance(750);
-
-		expect(screen.getByRole("alert")).toHaveTextContent("Sign in to create this link.");
+		expect(screen.getByRole("alert")).toHaveTextContent(message);
 	});
 
 	it("explains how to recover when the keyless fallback runs out", async () => {
