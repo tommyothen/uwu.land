@@ -224,8 +224,8 @@ export default function DocsPage() {
 					integer. <code>created_at</code> is a UTC ISO 8601 timestamp.{" "}
 					<code>external_ref</code> is omitted entirely when absent, never{" "}
 					<code>null</code>. If <code>publication_pending</code> is{" "}
-					<code>true</code>, wait before sharing the link. Check the detail
-					endpoint until the field disappears. Published links omit it.
+					<code>true</code> in a list, wait before sharing the link. Published
+					links omit it.
 				</p>
 
 				<H2 id="create-a-link">Create a link</H2>
@@ -322,7 +322,8 @@ console.log(data.short_url);`}</Code>
 				<p className="mt-3 text-sm leading-relaxed text-muted-foreground">
 					Filter with <code>?external_ref=</code>. The filter is not baked into
 					the cursor, so repeat it on every page request.{" "}
-					<code>GET /links/:slug</code> returns a single link object.{" "}
+					<code>GET /links/:slug</code> returns a single link object, or 503{" "}
+					<code>publication_pending</code> until the link is published.{" "}
 					<code>DELETE /links/:slug</code> returns 204 with no body.
 				</p>
 
