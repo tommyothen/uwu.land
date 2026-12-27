@@ -324,6 +324,27 @@ test("banned.mjs reports only rows still matching the slug and URL", () => {
 	assert.match(result.stdout, /marked 1 existing link/);
 });
 
+test("purge-domain.mjs finds encoded hostnames in the actual selection", () => {
+	withStub(
+		`import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(":memory:");
+db.exec("CREATE TABLE links(slug, url, lifecycle_state)");
+db.exec("INSERT INTO links VALUES ('encoded', 'https://%65vil.example/', 'active'), ('safe', 'https://elsewhere.example/evil.example', 'active')");
+const sql = args.at(-1);
+const statement = db.prepare(sql);
+console.log(JSON.stringify([sql.startsWith("SELECT") ? { results: statement.all() } : { meta: statement.run() }]));`,
+		(run) => {
+			const preview = run("purge-domain.mjs", ["evil.example"]);
+			assert.equal(preview.status, 0, preview.stderr);
+			assert.match(preview.stdout, /Would delete encoded/);
+			assert.doesNotMatch(preview.stdout, /Would delete safe/);
+			const apply = run("purge-domain.mjs", ["evil.example", "--yes"]);
+			assert.equal(apply.status, 0, apply.stderr);
+			assert.match(apply.stdout, /Marked 1 link/);
+		}
+	);
+});
+
 test("purge-domain.mjs previews matches but reports actual changes when confirmed", () => {
 	const dryRun = runWithStub("purge-domain.mjs", ["evil.example"], domainRows);
 	assert.equal(dryRun.status, 0);

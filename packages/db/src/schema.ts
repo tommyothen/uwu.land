@@ -7,6 +7,7 @@ export const users = sqliteTable("users", {
 		.notNull()
 		.$defaultFn(() => new Date()),
 	emailHash: text("email_hash"),
+	emailEventTimestamp: integer("email_event_timestamp"),
 	limitedUntil: integer("limited_until", { mode: "timestamp" }),
 	// Set by hand with `pnpm suspend`. A suspended account keeps signing in and
 	// managing its links, but every create is refused. Separate from

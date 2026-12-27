@@ -128,6 +128,25 @@ describe("Clerk user webhook", () => {
 		);
 	});
 
+	it("keeps the newest email on late and tied deliveries but still checks creation abuse", async () => {
+		const user = "user_reordered";
+		const deliver = (type: "user.created" | "user.updated", timestamp: number, email: string) =>
+			sendWebhook({
+				...userUpsertPayload(type, user, [{ id: "main", email_address: email }], "main"),
+				timestamp
+			});
+		await seedRecentTombstones("old@example.com", Date.now());
+		await deliver("user.updated", 200, "current@example.com");
+		await deliver("user.created", 100, "old@example.com");
+		const current = await emailIdentityHash("current@example.com");
+		expect((await findUser(user))?.emailHash).toBe(current);
+		expect((await findUser(user))?.limitedUntil).toBeInstanceOf(Date);
+		await deliver("user.updated", 200, "tied@example.com");
+		expect((await findUser(user))?.emailHash).toBe(current);
+		await deliver("user.updated", 201, "next@example.com");
+		expect((await findUser(user))?.emailHash).toBe(await emailIdentityHash("next@example.com"));
+	});
+
 	it("keeps the stored email identity when an update carries no email", async () => {
 		await sendWebhook(userUpsertPayload("user.created", "user_identity", [
 			{ id: "email_primary", email_address: "keep@example.com" }

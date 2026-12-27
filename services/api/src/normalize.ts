@@ -38,3 +38,9 @@ export function normalizeUrl(url: string): string {
 	}
 	return href;
 }
+
+export function hasBannedHost(url: string, banned: ReadonlySet<string>): boolean {
+	if (!URL.canParse(url)) return false;
+	const labels = canonicalHostname(new URL(url).hostname).split(".");
+	return labels.some((_label, index) => banned.has(labels.slice(index).join(".")));
+}
