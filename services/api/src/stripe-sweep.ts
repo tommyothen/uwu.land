@@ -101,8 +101,15 @@ export async function sweepDeletedUserSubscriptions(
 		const possible = await possibleOrphans(env.DB, candidates);
 		for (const candidate of candidates) {
 			const { subscriptionId, customerId, userId } = candidate;
-			if (!possible.has(subscriptionId) || await claimCustomer(env.DB, customerId, userId) !== null) {
+			if (!possible.has(subscriptionId)) {
 				if (!userId) result.skipped++;
+				continue;
+			}
+			try {
+				if (await claimCustomer(env.DB, customerId, userId) !== null) continue;
+			} catch (error) {
+				console.error("Unable to settle subscription ownership.", { subscriptionId, error });
+				result.failed++;
 				continue;
 			}
 			result.orphaned++;

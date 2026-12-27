@@ -151,7 +151,7 @@ export async function stripeWebhook(
 	if (existing && existing.customer_id !== parsed.customerId) {
 		return c.text("Inconsistent subscription customer.", 500);
 	}
-	const userId = await claimCustomer(c.env.DB, parsed.customerId, claim);
+	const userId = await claimCustomer(c.env.DB, parsed.customerId, existing?.user_id ?? claim);
 	if (claim && userId && claim !== userId) {
 		console.warn("Stripe subscription metadata conflicts with customer mapping.", {
 			eventId: parsed.eventId,
@@ -370,9 +370,7 @@ function tierRecomputeStatement(
 		);
 }
 
-// Records a webhook event so redelivery of the same event id stays a no-op.
-// Used by the lifetime handler's "not ours / unattributable / refunded"
-// acknowledgements. The subscription path inlines its own equivalent.
+// Record success only after any required Stripe action has completed.
 async function recordWebhookEvent(
 	db: D1Database,
 	eventId: string,
@@ -569,7 +567,10 @@ async function handleCheckoutSessionCompleted(
 				{ userId }
 			);
 		} else {
-			for (const { id } of liveSubscriptions.results) {
+			for (const { id, customer_id } of liveSubscriptions.results) {
+				if (customer_id !== customer && await claimCustomer(c.env.DB, customer_id, userId) !== userId) {
+					continue;
+				}
 				// A reversal can commit during the Stripe lookup or a previous
 				// cancellation. Check again before stopping each renewal.
 				const latest = await readPurchase.first<PurchaseStatus>("status");

@@ -13,12 +13,15 @@ export async function claimCustomer(
 	const inserted = await db.prepare(
 		`INSERT INTO stripe_customer_owners (customer_hash, user_id)
 		 SELECT ?1, CASE WHEN d.user_id IS NULL THEN owner END
-		 FROM (SELECT COALESCE(
-			(SELECT user_id FROM stripe_customers WHERE customer_id = ?2),
-			(SELECT user_id FROM stripe_subscriptions WHERE customer_id = ?2),
-			(SELECT user_id FROM stripe_lifetime_purchases WHERE customer_id = ?2),
-			?3
-		 ) AS owner)
+		 FROM (
+			SELECT COALESCE(
+				(SELECT user_id FROM stripe_customers WHERE customer_id = ?2),
+				CASE WHEN count(*) <= 1 THEN COALESCE(min(user_id), ?3) END
+			) AS owner FROM (
+				SELECT user_id FROM stripe_subscriptions WHERE customer_id = ?2
+				UNION SELECT user_id FROM stripe_lifetime_purchases WHERE customer_id = ?2
+			)
+		 )
 		 LEFT JOIN deleted_users d ON d.user_id = owner
 		 WHERE owner IS NOT NULL
 		 ON CONFLICT DO NOTHING RETURNING user_id`
@@ -28,5 +31,8 @@ export async function claimCustomer(
 		 FROM stripe_customer_owners o LEFT JOIN deleted_users d USING (user_id)
 		 WHERE customer_hash = ?`
 	).bind(hash).first<{ user_id: string | null }>();
+	// With no primary mapping, contradictory historical rows require repair.
+	// Never choose the first row or allow metadata to break the tie.
+	if (!row && claim) throw new Error("Ambiguous Stripe customer ownership.");
 	return row?.user_id;
 }

@@ -878,6 +878,8 @@ describe("Stripe lifetime checkout webhook", () => {
 			}));
 		}
 		await db.insert(stripeCustomers).values({ userId: "user_actual", customerId: "cus_race" }).run();
+		// Simulate stale standalone reads. The ownership insert must consult
+		// the mapping in the same statement that reserves the customer.
 		const staleDb: D1Database = Object.assign(Object.create(env.DB), {
 			prepare: (query: string) => env.DB.prepare(
 				query === "SELECT user_id FROM stripe_customers WHERE customer_id = ?" ? `${query} AND 0` : query
@@ -899,6 +901,26 @@ describe("Stripe lifetime checkout webhook", () => {
 		const row = kind === "subscription" ? await findSubscription("sub_race")
 			: (await db.select().from(stripeLifetimePurchases).all())[0];
 		expect(row?.userId).toBe("user_actual");
+	});
+
+	it("leaves an ambiguous secondary customer retryable until a primary mapping resolves it", async () => {
+		const db = drizzle(env.DB);
+		await db.insert(stripeWebhookEvents).values({ id: "evt_history", eventTimestamp: 10 }).run();
+		for (const userId of ["user_one", "user_two"]) {
+			await db.insert(stripeSubscriptions).values({
+				id: `sub_${userId}`, customerId: "cus_legacy", userId,
+				priceId: env.STRIPE_PRICE_ID_MONTHLY, status: "active",
+				eventTimestamp: 10, eventId: "evt_history"
+			}).run();
+		}
+		const event = sessionPayload({ customer: "cus_legacy", metadataUserId: "user_two" });
+		const stripeFetch = stripeFetchWithoutReversals(() => Response.json({}));
+		expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(500);
+		expect(stripeFetch).not.toHaveBeenCalled();
+		expect(await findWebhookEvent(event.id)).toBeUndefined();
+		await db.insert(stripeCustomers).values({ userId: "user_two", customerId: "cus_legacy" }).run();
+		expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(200);
+		expect(subscriptionCall(stripeFetch)[0]).toContain("/sub_user_two");
 	});
 
 	it("keeps the secondary customer with its owner across a failed upgrade and conflicting delivery", async () => {

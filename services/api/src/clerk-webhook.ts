@@ -4,7 +4,7 @@ import { configuredPriceIds } from "./billing-shared";
 import { emailIdentityHash } from "./identity";
 import { hashKey } from "./keys";
 import { declaredBodyTooLarge, isRecord } from "./request-utils";
-import { CANCELLABLE_SUBSCRIPTIONS, cancellableSubscriptions, cancelStripeSubscription } from "./stripe-cancel";
+import { CANCELLABLE_SUBSCRIPTIONS, cancelStripeSubscription } from "./stripe-cancel";
 import { claimCustomer } from "./stripe-owner";
 import type { Env } from "./worker";
 
@@ -74,14 +74,8 @@ export async function clerkWebhook(
 		await applyUserUpsertEvent(c.env.DB, event);
 		return new Response(null, { status: 200 });
 	}
-	if (replay === null) {
-		if (!c.env.STRIPE_SECRET_KEY && (await cancellableSubscriptions(c.env, event.userId)).results.length) {
-			console.error("Cannot cancel subscriptions for deleted user without a Stripe key.");
-			return c.text("Unable to cancel Stripe subscriptions.", 500);
-		}
-		if (!await applyUserDeletedEvent(c.env, event)) {
-			return c.text("Concurrent deletion. Retry to confirm cleanup.", 503);
-		}
+	if (replay === null && !await applyUserDeletedEvent(c.env, event)) {
+		return c.text("Concurrent deletion. Retry to confirm cleanup.", 503);
 	}
 	if (!await cancelPendingSubscriptions(c.env, options.stripeFetch ?? fetch, event.eventId)) {
 		return c.text("Unable to cancel Stripe subscriptions.", 500);
@@ -228,7 +222,7 @@ async function applyUserDeletedEvent(
 		 UNION SELECT customer_id FROM stripe_lifetime_purchases WHERE user_id = ?1`
 	).bind(event.userId).all<{ customer_id: string }>();
 	for (const { customer_id } of customers.results) {
-		await claimCustomer(db, customer_id);
+		await claimCustomer(db, customer_id, event.userId);
 	}
 	const nowMs = Date.now();
 	const nowSeconds = Math.floor(nowMs / 1000);
@@ -302,7 +296,11 @@ async function cancelPendingSubscriptions(
 		"SELECT subscription_id FROM stripe_pending_cancellations WHERE event_id = ?"
 	).bind(eventId).all<{ subscription_id: string }>();
 	for (const { subscription_id } of results) {
-		if (!secret || await cancelStripeSubscription(stripeFetch, secret, subscription_id) === "failed") {
+		if (!secret) {
+			console.error("Cannot cancel subscriptions for deleted user without a Stripe key.");
+			return false;
+		}
+		if (await cancelStripeSubscription(stripeFetch, secret, subscription_id) === "failed") {
 			return false;
 		}
 		await env.DB.prepare("DELETE FROM stripe_pending_cancellations WHERE subscription_id = ?")

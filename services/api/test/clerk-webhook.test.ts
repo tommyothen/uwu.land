@@ -329,21 +329,26 @@ describe("Clerk user webhook", () => {
 		expect(response.status).toBe(200);
 	});
 
-	it.each(["active", "paused"] as const)("blocks deletion without a secret for a %s subscription", async (status) => {
+	it.each(["active", "paused"] as const)("keeps an outstanding cancellation when the key is missing (%s)", async (status) => {
 		await seedSubscription("user_no_secret", "sub_no_secret", status);
 		const stripeFetch = vi.fn<typeof fetch>();
 		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
-		const response = await sendWebhook(userDeletedPayload("user_no_secret"), {
-			stripeFetch,
+		const deletion = userDeletedPayload("user_no_secret");
+		const id = "msg_missing_key";
+		const response = await sendWebhook(deletion, {
+			id, stripeFetch,
 			envOverride: { STRIPE_SECRET_KEY: undefined }
 		});
 
 		expect(response.status).toBe(500);
 		expect(stripeFetch).not.toHaveBeenCalled();
 		expect(consoleError).toHaveBeenCalled();
-		expect((await findUser("user_no_secret"))?.tier).toBe("pro");
 		consoleError.mockRestore();
+		expect(await findUser("user_no_secret")).toBeUndefined();
+		stripeFetch.mockResolvedValueOnce(Response.json({}));
+		expect((await sendWebhook(deletion, { id, stripeFetch })).status).toBe(200);
+		expect(stripeFetch).toHaveBeenCalledOnce();
 	});
 
 	it("deletes a user with nothing to cancel even when the secret is unset", async () => {
