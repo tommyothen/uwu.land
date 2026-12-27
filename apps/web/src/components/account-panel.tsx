@@ -117,7 +117,8 @@ function UsageMeter({
 				aria-label={label}
 				aria-valuemin={0}
 				aria-valuemax={limit}
-				aria-valuenow={used}
+				aria-valuenow={Math.min(used, limit)}
+				aria-valuetext={`${used} of ${limit} ${unit}`}
 				className="mt-3 h-1.5 overflow-hidden rounded-full bg-secondary"
 			>
 				<div
@@ -194,26 +195,31 @@ function LifetimeUpgradeCard({
 	);
 }
 
+type UpgradeState = "idle" | "checking" | "delayed";
+
 export function AccountPanelView({
 	me,
 	billingPending,
 	billingError,
-	upgradePending,
-	upgradeDelayed,
+	upgrade,
 	onCheckout,
 	onPortal
 }: {
 	me: MeResponse;
 	billingPending: "monthly" | "lifetime" | "portal" | null;
 	billingError: string | null;
-	upgradePending: boolean;
-	upgradeDelayed: boolean;
+	upgrade: UpgradeState;
 	onCheckout: (cadence: "monthly" | "lifetime") => void;
 	onPortal: () => void;
 }) {
 	const upgradeMessage = (
 		<p className="mt-3 rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
-			Payment received. The postmaster is stamping your upgrade.
+			{upgrade === "delayed" ? (
+				<>
+					Your upgrade is taking longer than expected. Refresh in a minute or{" "}
+					<a className="underline" href="mailto:support@uwu.land">contact support</a>.
+				</>
+			) : "Checking your payment…"}
 		</p>
 	);
 	const created = me.usage.createdToday;
@@ -326,7 +332,7 @@ export function AccountPanelView({
 					<h3 className="font-display text-lg font-semibold text-foreground">
 						Upgrade to First-Class
 					</h3>
-					{upgradePending ? upgradeMessage : (
+					{upgrade !== "idle" ? upgradeMessage : (
 						<>
 							<p className="mt-1 text-sm text-muted-foreground">
 								{LAUNCH_OFFER
@@ -382,15 +388,15 @@ export function AccountPanelView({
 									onClick={() => onCheckout("lifetime")}
 								/>
 							</div>
-							{me.hasBillingHistory ? (
-								<div className="mt-5">
-									<p className="text-sm text-muted-foreground">
-										View past invoices or fix a failed payment.
-									</p>
-									{portalButton("Billing portal", "mt-2")}
-								</div>
-							) : null}
 						</>
+					)}
+					{me.hasBillingHistory && upgrade !== "checking" && (
+						<div className="mt-5">
+							<p className="text-sm text-muted-foreground">
+								View past invoices or fix a failed payment.
+							</p>
+							{portalButton("Billing portal", "mt-2")}
+						</div>
 					)}
 				</section>
 			) : me.plan === "lifetime" ? (
@@ -410,9 +416,9 @@ export function AccountPanelView({
 							You&rsquo;re on First-Class. Thanks for keeping the post office
 							running.
 						</p>
-						{portalButton("Manage subscription", "mt-3")}
+						{me.hasBillingHistory && portalButton("Manage subscription", "mt-3")}
 					</div>
-					{upgradePending ? upgradeMessage : (
+					{upgrade !== "idle" ? upgradeMessage : (
 						<div className="mt-4 sm:max-w-xs">
 							<LifetimeUpgradeCard
 								actionLabel={`Make it lifetime for $${LIFETIME_STICKER}`}
@@ -421,19 +427,16 @@ export function AccountPanelView({
 								disabled={billingPending !== null}
 								onClick={() => onCheckout("lifetime")}
 							/>
-							<p className="mt-2 text-xs text-muted-foreground">
-								Your subscription stops renewing. You keep the days you&rsquo;ve
-								already paid for.
-							</p>
+							{(me.plan === "monthly" || me.plan === "yearly") && (
+								<p className="mt-2 text-xs text-muted-foreground">
+									Your subscription stops renewing. You keep the days you&rsquo;ve
+									already paid for.
+								</p>
+							)}
 						</div>
 					)}
 				</section>
 			)}
-			{upgradeDelayed ? (
-				<p className="mt-3 text-sm text-muted-foreground">
-					Your upgrade is taking longer than expected. Refresh in a minute.
-				</p>
-			) : null}
 			{billingError !== null ? (
 				<p role="alert" className="mt-3 text-sm text-destructive">
 					{billingError}
@@ -451,12 +454,10 @@ export function AccountPanel() {
 	const [billingPending, setBillingPending] = useState<
 		"monthly" | "lifetime" | "portal" | null
 	>(null);
-	const [upgradePending, setUpgradePending] = useState(
-		() =>
-			typeof window !== "undefined" &&
-			new URLSearchParams(window.location.search).get("upgraded") === "1"
+	const [upgrade, setUpgrade] = useState<UpgradeState>(() =>
+		typeof window !== "undefined" && new URLSearchParams(window.location.search).get("upgraded") === "1"
+			? "checking" : "idle"
 	);
-	const [upgradeDelayed, setUpgradeDelayed] = useState(false);
 
 	useEffect(() => {
 		// Wait for Clerk to resolve the session; getToken() returns null before
@@ -499,13 +500,12 @@ export function AccountPanel() {
 								url.searchParams.delete("plan");
 							}
 							window.history.replaceState(null, "", url);
-							setUpgradePending(false);
+							setUpgrade("idle");
 						}
 						return;
 					}
 					if (Date.now() - startedAt >= 30_000) {
-						setUpgradePending(false);
-						setUpgradeDelayed(true);
+						setUpgrade("delayed");
 						return;
 					}
 					await new Promise<void>((resolve) => {
@@ -573,8 +573,7 @@ export function AccountPanel() {
 			me={me}
 			billingPending={billingPending}
 			billingError={billingError}
-			upgradePending={upgradePending}
-			upgradeDelayed={upgradeDelayed}
+			upgrade={upgrade}
 			onCheckout={(cadence) =>
 				void runBillingAction(cadence, (token) =>
 					createBillingCheckout(token, cadence)

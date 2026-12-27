@@ -217,6 +217,23 @@ describe("AccountPanel", () => {
 		);
 	});
 
+	it("does not offer a portal or promise cancellation for legacy pro access", async () => {
+		getMeMock.mockResolvedValueOnce(proMe({ plan: null, hasBillingHistory: false }));
+		render(<AccountPanel />);
+		await screen.findByText(/keeping the post office running/i);
+		expect.soft(screen.queryByRole("button", { name: /manage subscription/i })).toBeNull();
+		expect(screen.queryByText(/stops renewing/i)).toBeNull();
+	});
+
+	it("reports retained keys above the limit without exceeding the meter maximum", async () => {
+		getMeMock.mockResolvedValueOnce(freeMe({ usage: { createdToday: 0, apiKeys: 3, resetAt: null } }));
+		render(<AccountPanel />);
+		const meter = await screen.findByRole("progressbar", { name: "API keys" });
+		expect(meter).toHaveAttribute("aria-valuenow", "2");
+		expect(meter).toHaveAttribute("aria-valuetext", "3 of 2 active");
+		expect(screen.getByText("3", { selector: "span" })).toBeVisible();
+	});
+
 	it("lets a monthly subscriber manage billing and make it lifetime", async () => {
 		getMeMock.mockResolvedValueOnce(proMe({ plan: "monthly" }));
 		createBillingPortalMock.mockResolvedValueOnce({ url: "#portal" });
@@ -316,7 +333,7 @@ describe("AccountPanel", () => {
 			await Promise.resolve();
 		});
 		expect(
-			screen.getByText(/postmaster is stamping your upgrade/i)
+			screen.getByText(/checking your payment/i)
 		).toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: /go first-class/i })
@@ -341,7 +358,7 @@ describe("AccountPanel", () => {
 		render(<AccountPanel />);
 
 		await act(() => vi.advanceTimersByTimeAsync(0));
-		expect(screen.getByText(/stamping your upgrade/i)).toBeInTheDocument();
+		expect(screen.getByText(/checking your payment/i)).toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: /make it lifetime/i })).not.toBeInTheDocument();
 
 		await act(() => vi.advanceTimersByTimeAsync(2_000));
@@ -349,31 +366,27 @@ describe("AccountPanel", () => {
 		expect(window.location.search).toBe("?keep=1");
 	});
 
-	it("returns to the upgrade panel when freshness takes longer than 30 seconds", async () => {
-		vi.useFakeTimers();
-		window.history.replaceState(null, "", "/dashboard/account?upgraded=1");
-		getMeMock.mockResolvedValue(freeMe({ hasBillingHistory: true }));
-		render(<AccountPanel />);
-
-		await act(async () => {
-			await Promise.resolve();
-			await Promise.resolve();
-		});
-		expect(
-			screen.getByText(/postmaster is stamping your upgrade/i)
-		).toBeInTheDocument();
-
-		await act(async () => {
-			await vi.advanceTimersByTimeAsync(30_000);
-		});
-
-		expect(
-			screen.getAllByRole("button", { name: /go first-class/i })
-		).toHaveLength(2);
-		expect(
-			screen.getByText(/taking longer than expected.*refresh in a minute/i)
-		).toBeInTheDocument();
-	});
+	it.each([freeMe(), freeMe({ hasBillingHistory: true }), proMe({ plan: "monthly" })])(
+		"offers help without another checkout on a delayed lifetime payment from $tier (billing history $hasBillingHistory)", async (account) => {
+			vi.useFakeTimers();
+			window.history.replaceState(null, "", "/dashboard/account?upgraded=1&plan=lifetime");
+			getMeMock.mockResolvedValue(account);
+			render(<AccountPanel />);
+			await act(() => vi.advanceTimersByTimeAsync(0));
+			expect.soft(screen.queryByText(/payment received/i)).toBeNull();
+			await act(() => vi.advanceTimersByTimeAsync(30_000));
+			expect(screen.getByText(/taking longer.*refresh/i)).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /go first-class|make it lifetime/i })).toBeNull();
+			const portal = screen.queryByRole("button", { name: /billing portal|manage subscription/i });
+			if (account.hasBillingHistory) expect(portal).toBeEnabled();
+			else expect(portal).toBeNull();
+			expect(screen.getByRole("link", { name: /contact support/i }))
+				.toHaveAttribute("href", "mailto:support@uwu.land");
+			const polls = getMeMock.mock.calls.length;
+			await act(() => vi.advanceTimersByTimeAsync(5_000));
+			expect(getMeMock).toHaveBeenCalledTimes(polls);
+		}
+	);
 
 	it("surfaces how much of today's quota is used and left", async () => {
 		getMeMock.mockResolvedValue(freeMe({ usage: { createdToday: 14, apiKeys: 0, resetAt: null } }));

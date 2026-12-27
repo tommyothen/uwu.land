@@ -252,26 +252,32 @@ describe("ShortenBox submit choreography", () => {
 		expect(screen.queryByText(/try again in/i)).toBeNull();
 	});
 
-	it("shows an ink MAILBOX FULL stamp with a 1Hz countdown when retry-after is known", async () => {
+	it.each([86400, undefined])("shows a stable daily limit message with delay %s", async (retry_after) => {
+		vi.setSystemTime(new Date("2026-07-01T10:00:00"));
 		createLinkMock.mockRejectedValueOnce(
-			new UwuApiError({
-				status: 429,
-				code: "rate_limited",
-				message: "slow down",
-				retry_after: 42
-			})
+			new UwuApiError({ status: 429, code: "rate_limited", message: "slow down", retry_after })
 		);
 		render(<ShortenBox />);
 		await submit();
 		await advance(750);
+		expect(screen.getByText("MAILBOX FULL")).toBeInTheDocument();
+		const alert = screen.getByRole("alert");
+		expect(alert).toHaveTextContent(/daily limit/i);
+		if (retry_after) expect(alert).toHaveTextContent(/2 Jul.*10:00/);
+		else expect(alert).not.toHaveTextContent(/resets/i);
+		const message = alert.textContent;
+		await advance(2_000);
+		expect(alert.textContent).toBe(message);
+	});
 
-		const stamp = screen.getByText("MAILBOX FULL");
-		expect(stamp).toBeInTheDocument();
-		expect(stamp.className).toContain("rubber-stamp");
-		expect(screen.getByText(/try again in 42s/)).toBeInTheDocument();
-
-		await advance(1000);
-		expect(screen.getByText(/try again in 41s/)).toBeInTheDocument();
+	it("allows typing but blocks submit until Clerk resolves", async () => {
+		authState.isLoaded = false;
+		renderWithClerk();
+		await submit();
+		expect(screen.getByLabelText(/url/i)).toHaveValue("https://example.com/page");
+		expect.soft(screen.getByRole("button", { name: "Send it" })).toBeDisabled();
+		expect(takeToken).not.toHaveBeenCalled();
+		expect(createLinkMock).not.toHaveBeenCalled();
 	});
 
 	it("never launches the plane for a client-side invalid URL", async () => {

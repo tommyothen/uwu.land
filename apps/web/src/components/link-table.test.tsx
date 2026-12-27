@@ -167,6 +167,16 @@ describe("LinkTable", () => {
 		expect(listLinksMock).toHaveBeenCalledTimes(1);
 	});
 
+	it("offers the full link for manual copy without a clipboard", async () => {
+		listLinksMock.mockResolvedValueOnce({ links: [rowA] });
+		const user = userEvent.setup();
+		Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+		render(<LinkTable />);
+		await user.click(await screen.findByTitle("Copy short link"));
+		expect(screen.getByRole("alert")).toHaveTextContent(/select.*link/i);
+		expect(screen.getByText(rowA.short_url)).toBeVisible();
+	});
+
 	it("deletes a row after inline confirm", async () => {
 		listLinksMock.mockResolvedValueOnce({ links: [rowA] });
 		deleteLinkMock.mockResolvedValueOnce(undefined);
