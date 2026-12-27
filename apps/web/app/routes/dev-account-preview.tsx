@@ -55,8 +55,7 @@ export default function DevAccountPreview() {
 								me={section.me}
 								billingPending={null}
 								billingError={null}
-								upgradePending={false}
-								upgradeDelayed={false}
+								upgrade="idle"
 								onCheckout={() => {}}
 								onPortal={() => {}}
 							/>

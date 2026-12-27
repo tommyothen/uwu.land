@@ -20,8 +20,6 @@ const LAND_MS = 220;
 const COPY = {
 	invalid: "That doesn't look like a link. Check the address and try again.",
 	server: "Something broke on our end. Not your fault. Give it another go.",
-	rateLimited:
-		"You've mailed a lot just now. The counter needs a minute, then we'll take the next one.",
 	banned: "That destination isn't allowed on uwu.land.",
 	human: "We couldn't check you're human. Give it another go.",
 	domainLimited:
@@ -52,7 +50,6 @@ interface PostalError {
 	stamp: string;
 	tone: "red" | "ink";
 	message: string;
-	retryAfter: number | null;
 }
 
 function isValidUrl(value: string): boolean {
@@ -64,9 +61,13 @@ function isValidUrl(value: string): boolean {
 	}
 }
 
-function retryAfterFrom(error: UwuApiError): number | null {
-	const raw = error.error.retry_after;
-	return typeof raw === "number" && raw > 0 ? Math.floor(raw) : null;
+function dailyLimitMessage(delay?: number): string {
+	const message = "You've reached your daily limit.";
+	if (!delay || delay < 0 || !Number.isFinite(delay)) return message;
+	const reset = new Date(Date.now() + delay * 1000);
+	return `${message} It resets on ${reset.toLocaleString("en-GB", {
+		day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
+	})}.`;
 }
 
 /** The Turnstile widget failed before the create was sent. */
@@ -78,39 +79,36 @@ function toPostalError(error: unknown): PostalError {
 			return {
 				stamp: "MAILBOX FULL",
 				tone: "ink",
-				message: COPY.rateLimited,
-				retryAfter: retryAfterFrom(error)
+				message: dailyLimitMessage(error.error.retry_after)
 			};
 		}
 		if (error.code === "forbidden" || error.code === "ip_blocked" || error.code === "publication_pending") {
-			return { stamp: "RETURN TO SENDER", tone: "red", message: error.message, retryAfter: null };
+			return { stamp: "RETURN TO SENDER", tone: "red", message: error.message };
 		}
 		if (error.code === "keyless_rate_limited") {
 			return {
 				stamp: "MAILBOX FULL",
 				tone: "ink",
-				message: "You've reached today's limit without a session. Refresh and sign in again.",
-				retryAfter: null
+				message: "You've reached today's limit without a session. Refresh and sign in again."
 			};
 		}
 		if (error.code === "invalid_body") {
-			return { stamp: "RETURN TO SENDER", tone: "red", message: COPY.invalid, retryAfter: null };
+			return { stamp: "RETURN TO SENDER", tone: "red", message: COPY.invalid };
 		}
 		if (error.code === "url_banned") {
-			return { stamp: "RETURN TO SENDER", tone: "red", message: COPY.banned, retryAfter: null };
+			return { stamp: "RETURN TO SENDER", tone: "red", message: COPY.banned };
 		}
 		if (error.code === "turnstile_failed") {
-			return { stamp: "RETURN TO SENDER", tone: "red", message: COPY.human, retryAfter: null };
+			return { stamp: "RETURN TO SENDER", tone: "red", message: COPY.human };
 		}
-		// Its retry_after can run to most of a day, too long for a live countdown.
 		if (error.code === "domain_rate_limited") {
-			return { stamp: "MAILBOX FULL", tone: "ink", message: COPY.domainLimited, retryAfter: null };
+			return { stamp: "MAILBOX FULL", tone: "ink", message: COPY.domainLimited };
 		}
 	}
 	if (error instanceof HumanCheckError) {
-		return { stamp: "RETURN TO SENDER", tone: "red", message: COPY.human, retryAfter: null };
+		return { stamp: "RETURN TO SENDER", tone: "red", message: COPY.human };
 	}
-	return { stamp: "RETURN TO SENDER", tone: "red", message: COPY.server, retryAfter: null };
+	return { stamp: "RETURN TO SENDER", tone: "red", message: COPY.server };
 }
 
 export function ShortenBox() {
@@ -120,7 +118,6 @@ export function ShortenBox() {
 	const [error, setError] = useState<PostalError | null>(null);
 	const [torn, setTorn] = useState(false);
 	const [copyError, setCopyError] = useState<string | null>(null);
-	const [countdown, setCountdown] = useState<number | null>(null);
 	const [announce, setAnnounce] = useState("");
 	const [savedToAccount, setSavedToAccount] = useState(false);
 	const [qr, setQr] = useState(() => toQrState(getQrStamp(), "loading"));
@@ -129,6 +126,7 @@ export function ShortenBox() {
 	// root only omits the provider when the server saw no session, so a signed-in
 	// sender always has this and always gets the token path below.
 	const auth = useClerkAuth();
+	const loadingSession = auth?.isLoaded === false;
 	const signedIn = auth?.isLoaded === true && auth.isSignedIn;
 	// Only senders known to be signed out get the widget (and its script).
 	const turnstile = useTurnstile(auth === null || (auth.isLoaded && !auth.isSignedIn));
@@ -196,16 +194,6 @@ export function ShortenBox() {
 			else if (!prefersReducedMotion()) warmup.current = "retry";
 		});
 	}
-
-	// Rate-limit countdown, 1Hz, announced politely.
-	useEffect(() => {
-		if (countdown === null) return;
-		if (countdown <= 0) return;
-		const id = setInterval(() => {
-			setCountdown((current) => (current === null ? null : current - 1));
-		}, 1000);
-		return () => clearInterval(id);
-	}, [countdown]);
 
 	// The send press + the input folding shut behind the departing letter. The
 	// plane itself lives in the AIR MAIL stamp (top-right of the page); we fire a
@@ -294,7 +282,6 @@ export function ShortenBox() {
 		if (!mounted.current) return;
 		const postal = toPostalError(thrown);
 		setError(postal);
-		setCountdown(postal.retryAfter);
 		setAnnounce(postal.message);
 		setPhase("error");
 		if (motion) shake();
@@ -306,7 +293,7 @@ export function ShortenBox() {
 
 	function launch(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (phase !== "idle" && phase !== "error") return;
+		if (loadingSession || (phase !== "idle" && phase !== "error")) return;
 		const value = url.trim();
 		if (value === "") return;
 
@@ -316,7 +303,6 @@ export function ShortenBox() {
 		apiResult.current = null;
 		authedRef.current = false;
 		setError(null);
-		setCountdown(null);
 		setTorn(false);
 		setSavedToAccount(false);
 
@@ -396,7 +382,6 @@ export function ShortenBox() {
 		setError(null);
 		setTorn(false);
 		setCopyError(null);
-		setCountdown(null);
 		setAnnounce("");
 		setSavedToAccount(false);
 		planeExited.current = false;
@@ -456,7 +441,7 @@ export function ShortenBox() {
 						/>
 						<button
 							type="submit"
-							disabled={disabled}
+							disabled={disabled || loadingSession}
 							className="send-button press shrink-0 rounded-[10px] bg-primary px-5 py-2.5 text-[15px] font-semibold text-primary-foreground shadow-[3px_3px_0_var(--shadow-ink)] disabled:cursor-not-allowed"
 						>
 							Send it
@@ -502,11 +487,6 @@ export function ShortenBox() {
 					{error && (
 						<p role="alert" className="mt-3 text-sm font-medium text-destructive">
 							{error.message}
-							{countdown !== null && countdown > 0 && (
-								<span aria-live="polite" className="ml-1 font-mono">
-									try again in {countdown}s
-								</span>
-							)}
 						</p>
 					)}
 				</form>

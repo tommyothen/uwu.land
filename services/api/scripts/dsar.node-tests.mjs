@@ -207,6 +207,7 @@ test("billingIncompleteReasons flags exactly the unfetchable Stripe cases", () =
 // The context block ships to the person who asked for their data. Keep it
 // free of the em/en dashes and placeholder text the humanizer pass removes.
 test("requester-facing copy stays plain", () => {
+	assert.equal(CONTEXT.policy, "https://app.uwu.land/privacy");
 	const copy = [
 		...Object.values(CONTEXT),
 		DELETION_RECORD_COPY,

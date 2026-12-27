@@ -1,17 +1,20 @@
 import { useAuth } from "@clerk/react-router";
-import type { CreateKeyResponse } from "@uwu/shared";
+import type { ApiKeySummary, CreateKeyResponse } from "@uwu/shared";
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createKey } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { friendlyError, SESSION_EXPIRED } from "@/lib/errors";
 
 export function KeyCreate({
-	onCreated
+	onCreated,
+	revokedId
 }: {
-	onCreated: (key: CreateKeyResponse) => void;
+	onCreated: (key: ApiKeySummary) => void;
+	revokedId?: string;
 }) {
 	const { getToken } = useAuth();
 	const [name, setName] = useState("");
@@ -19,7 +22,9 @@ export function KeyCreate({
 	const [error, setError] = useState<string | null>(null);
 	// The secret lives only in this component state, revealed exactly once.
 	const [revealed, setRevealed] = useState<CreateKeyResponse | null>(null);
-	const [copied, setCopied] = useState(false);
+	const [copied, setCopied] = useState<boolean | null>(null);
+
+	if (revealed && revealed.id === revokedId) setRevealed(null);
 
 	async function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -36,23 +41,20 @@ export function KeyCreate({
 			}
 			const key = await createKey({ name: name.trim() }, token);
 			setRevealed(key);
-			setCopied(false);
+			setCopied(null);
+			onCreated({
+				id: key.id,
+				name: key.name,
+				display_prefix: key.display_prefix,
+				created_at: new Date().toISOString(),
+				last_used_at: null
+			});
 			setName("");
 		} catch (err) {
 			setError(friendlyError(err));
 		} finally {
 			setPending(false);
 		}
-	}
-
-	async function copySecret(key: CreateKeyResponse) {
-		await navigator.clipboard.writeText(key.secret);
-		setCopied(true);
-	}
-
-	function dismiss(key: CreateKeyResponse) {
-		setRevealed(null);
-		onCreated(key);
 	}
 
 	if (revealed !== null) {
@@ -67,17 +69,22 @@ export function KeyCreate({
 				<p className="mt-3 break-all rounded-lg border border-border bg-card p-3 font-mono text-sm">
 					{revealed.secret}
 				</p>
+				{copied === false && (
+					<p role="alert" className="mt-3 text-sm text-destructive">
+						Couldn’t copy automatically. Select the key and copy it instead.
+					</p>
+				)}
 				<div className="mt-4 flex items-center gap-3">
 					<Button
 						type="button"
-						onClick={() => copySecret(revealed)}
+						onClick={async () => setCopied(await copyText(revealed.secret))}
 						className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition hover:opacity-90 active:scale-[0.98]"
 					>
 						{copied ? "Copied" : "Copy key"}
 					</Button>
 					<Button
 						type="button"
-						onClick={() => dismiss(revealed)}
+						onClick={() => setRevealed(null)}
 						variant="outline"
 						className="rounded-lg px-4 py-2 text-sm font-medium transition active:scale-[0.98]"
 					>

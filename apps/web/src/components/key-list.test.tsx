@@ -1,8 +1,10 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deleteKey, listKeys, UwuApiError } from "@/lib/api";
+import { createKey, deleteKey, listKeys, UwuApiError } from "@/lib/api";
+import DashboardKeysPage from "../../app/routes/dashboard/keys";
 import { KeyList } from "./key-list";
 
 const { mockGetToken } = vi.hoisted(() => ({
@@ -17,6 +19,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@/lib/api")>();
 	return {
 		...actual,
+		createKey: vi.fn(),
 		listKeys: vi.fn(),
 		deleteKey: vi.fn()
 	};
@@ -63,6 +66,24 @@ describe("KeyList", () => {
 		expect(await screen.findByText("older")).toBeInTheDocument();
 		expect(screen.getByText("newest")).toBeInTheDocument();
 		expect(screen.getByText(keyRow.name)).toBeInTheDocument();
+	});
+
+	it("clears the secret and row when a late first page includes a key revoked during reveal", async () => {
+		let finish!: (page: { keys: (typeof keyRow)[] }) => void;
+		listKeysMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+		vi.mocked(createKey).mockResolvedValueOnce({ ...keyRow, secret: "only-once" });
+		deleteKeyMock.mockResolvedValueOnce(undefined);
+		const user = userEvent.setup();
+		render(<MemoryRouter><DashboardKeysPage /></MemoryRouter>);
+		await user.type(screen.getByLabelText(/key name/i), keyRow.name);
+		await user.click(screen.getByRole("button", { name: /create key/i }));
+		expect(screen.getByText("only-once")).toBeVisible();
+		finish({ keys: [keyRow] });
+		await user.click(await screen.findByRole("button", { name: "Revoke" }));
+		await user.click(screen.getByRole("button", { name: "Confirm" }));
+		expect(screen.queryByText("only-once")).toBeNull();
+		expect(screen.queryByText(keyRow.display_prefix)).toBeNull();
+		expect(screen.getByText(/no api keys yet/i)).toBeVisible();
 	});
 
 	it("renders keys with prefix and never-used state", async () => {

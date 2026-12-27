@@ -6,7 +6,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { deleteKey, listKeys } from "@/lib/api";
 import { friendlyError, SESSION_EXPIRED } from "@/lib/errors";
 
-export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
+export function KeyList({ prepend, onRevoked }: {
+	prepend?: ApiKeySummary;
+	onRevoked?: (id: string) => void;
+}) {
 	const { isLoaded, isSignedIn, getToken } = useAuth();
 	const [keys, setKeys] = useState<ApiKeySummary[] | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -85,6 +88,7 @@ export function KeyList({ prepend }: { prepend?: ApiKeySummary }) {
 				return;
 			}
 			await deleteKey(id, token);
+			onRevoked?.(id);
 			setKeys((current) => current?.filter((k) => k.id !== id) ?? null);
 		} catch (err) {
 			setError(friendlyError(err));

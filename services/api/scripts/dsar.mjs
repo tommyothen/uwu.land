@@ -31,7 +31,7 @@ export const CONTEXT = {
 		"We permanently keep a one-way hash of your Stripe customer ID without your account ID so we can recognise later payments and stop further billing. We keep the subscription ID alongside the deletion event ID until we confirm the subscription has ended. We cannot look up these records by email.",
 	account_closure:
 		"If an account is closed, we keep a permanent internal record of the closed account's identifier so the account cannot be recreated or reopened. It holds no email address and cannot be looked up from an email address, so it does not appear in this export.",
-	policy: "https://uwu.land/privacy",
+	policy: "https://app.uwu.land/privacy",
 	contact: "hello@uwu.land"
 };
 

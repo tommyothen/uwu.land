@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { deleteLink, listLinks } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { friendlyError, SESSION_EXPIRED } from "@/lib/errors";
 
 export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
@@ -16,7 +17,6 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 	const [error, setError] = useState<string | null>(null);
 	const [confirming, setConfirming] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState(false);
-	const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
 	const seenPrepend = useRef<LinkSummary | undefined>(undefined);
 
 	// A cursor can overlap a local creation in the same second. Ignore all
@@ -131,12 +131,6 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 		[getToken]
 	);
 
-	const copyShortUrl = useCallback(async (link: LinkSummary) => {
-		await navigator.clipboard.writeText(link.short_url);
-		setCopiedSlug(link.slug);
-		setTimeout(() => setCopiedSlug(null), 1500);
-	}, []);
-
 	if (links === null && error === null) {
 		return (
 			<div className="mt-8 grid gap-3" aria-hidden>
@@ -178,12 +172,10 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 						key={link.slug}
 						link={link}
 						created={prepend?.slug === link.slug}
-						copied={copiedSlug === link.slug}
 						confirming={confirming === link.slug}
 						deleting={deleting}
 						setConfirming={setConfirming}
 						confirmDelete={confirmDelete}
-						copyShortUrl={copyShortUrl}
 					/>
 				))}
 			</ul>
@@ -207,29 +199,33 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 const LinkRow = memo(function LinkRow({
 	link,
 	created,
-	copied,
 	confirming,
 	deleting,
 	setConfirming,
-	confirmDelete,
-	copyShortUrl,
+	confirmDelete
 }: {
 	link: LinkSummary;
 	created: boolean;
-	copied: boolean;
 	confirming: boolean;
 	deleting: boolean;
 	setConfirming: (slug: string | null) => void;
 	confirmDelete: (slug: string) => Promise<void>;
-	copyShortUrl: (link: LinkSummary) => Promise<void>;
 }) {
+	const [copied, setCopied] = useState<boolean | null>(null);
+
+	async function copyShortUrl() {
+		const ok = await copyText(link.short_url);
+		setCopied(ok);
+		if (ok) setTimeout(() => setCopied(null), 1500);
+	}
+
 	return (
 		<li className="flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between">
 			<div className="min-w-0">
 				<div className="flex flex-wrap items-center gap-2">
 					<Button
 						type="button"
-						onClick={() => copyShortUrl(link)}
+						onClick={copyShortUrl}
 						disabled={link.publication_pending}
 						title={link.publication_pending ? "Publication pending" : "Copy short link"}
 						variant="ghost"
@@ -239,8 +235,14 @@ const LinkRow = memo(function LinkRow({
 					</Button>
 					{link.publication_pending ? (
 						<span className="text-xs text-muted-foreground">Publication pending</span>
-					) : created && !copied && (
+					) : created && copied === null && (
 						<span className="text-xs text-muted-foreground" role="status">Created</span>
+					)}
+					{copied === false && (
+						<span role="alert" className="text-sm text-destructive">
+							Couldn’t copy automatically. Select the link and copy it instead.{" "}
+							<code className="select-all">{link.short_url}</code>
+						</span>
 					)}
 					{copied && (
 						<span className="text-xs text-muted-foreground">Copied</span>

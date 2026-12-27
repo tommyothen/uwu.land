@@ -53,14 +53,28 @@ describe("KeyCreate", () => {
 			screen.getByText(/only time you'll see this key/i)
 		).toBeInTheDocument();
 
+		expect(onCreated).toHaveBeenCalledWith({
+			id: "k1", name: "bot", display_prefix: "uwu_a1B2c3D4",
+			created_at: expect.any(String), last_used_at: null
+		});
 		await user.click(screen.getByRole("button", { name: /copy/i }));
 		expect(writeText).toHaveBeenCalledWith(SECRET);
 
 		await user.click(screen.getByRole("button", { name: /done/i }));
 		expect(screen.queryByText(SECRET)).not.toBeInTheDocument();
-		expect(onCreated).toHaveBeenCalledWith(
-			expect.objectContaining({ id: "k1", name: "bot" })
-		);
+		expect(onCreated).toHaveBeenCalledOnce();
+	});
+
+	it("keeps the secret available for manual copy when clipboard permission is denied", async () => {
+		createKeyMock.mockResolvedValueOnce({ id: "k1", name: "bot", secret: SECRET, display_prefix: "uwu_a1" });
+		const user = userEvent.setup();
+		vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("Denied"));
+		render(<MemoryRouter><KeyCreate onCreated={vi.fn()} /></MemoryRouter>);
+		await user.type(screen.getByLabelText(/name/i), "bot");
+		await user.click(screen.getByRole("button", { name: /create/i }));
+		await user.click(screen.getByRole("button", { name: /copy/i }));
+		expect(screen.getByRole("alert")).toHaveTextContent(/select.*key/i);
+		expect(screen.getByText(SECRET)).toBeVisible();
 	});
 
 	it("suggests revoking a key without assuming a free plan", async () => {
