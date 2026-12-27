@@ -877,13 +877,26 @@ describe("Stripe lifetime checkout webhook", () => {
 				userId: "user_wrong", customerId: "cus_other"
 			}));
 		}
-		await db.insert(stripeCustomers).values({ userId: "user_actual", customerId: "cus_race" }).run();
-		// Simulate stale standalone reads. The ownership insert must consult
-		// the mapping in the same statement that reserves the customer.
+		// Commit the mapping after any standalone reads, just before the
+		// reservation executes. Only an atomic lookup sees the new owner.
+		const commitMapping = vi.fn(() => db.insert(stripeCustomers)
+			.values({ userId: "user_actual", customerId: "cus_race" }).run());
 		const staleDb: D1Database = Object.assign(Object.create(env.DB), {
-			prepare: (query: string) => env.DB.prepare(
-				query === "SELECT user_id FROM stripe_customers WHERE customer_id = ?" ? `${query} AND 0` : query
-			)
+			prepare(query: string) {
+				const statement = env.DB.prepare(query);
+				if (!/INSERT\s+INTO\s+stripe_customer_owners/i.test(query)) return statement;
+				return {
+					bind(...values: unknown[]) {
+						const bound = statement.bind(...values);
+						return {
+							async first() {
+								await commitMapping();
+								return bound.first();
+							}
+						};
+					}
+				};
+			}
 		});
 		const event = kind === "subscription"
 			? payload("customer.subscription.created", "active", {
@@ -893,6 +906,7 @@ describe("Stripe lifetime checkout webhook", () => {
 		const mutations = vi.fn(() => Response.json({}));
 		const stripeFetch = stripeFetchWithoutReversals(mutations);
 		const first = await sendInjectedWebhook(event, { stripeFetch, envOverride: { DB: staleDb } });
+		expect(commitMapping).toHaveBeenCalledOnce();
 		expect(first.status).toBe(200);
 		expect(await findWebhookEvent(event.id)).toBeDefined();
 		expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(200);
@@ -903,7 +917,7 @@ describe("Stripe lifetime checkout webhook", () => {
 		expect(row?.userId).toBe("user_actual");
 	});
 
-	it("leaves an ambiguous secondary customer retryable until a primary mapping resolves it", async () => {
+	it.each(["user_two", null])("leaves an ambiguous secondary customer retryable with claim %s", async (metadataUserId) => {
 		const db = drizzle(env.DB);
 		await db.insert(stripeWebhookEvents).values({ id: "evt_history", eventTimestamp: 10 }).run();
 		for (const userId of ["user_one", "user_two"]) {
@@ -913,7 +927,7 @@ describe("Stripe lifetime checkout webhook", () => {
 				eventTimestamp: 10, eventId: "evt_history"
 			}).run();
 		}
-		const event = sessionPayload({ customer: "cus_legacy", metadataUserId: "user_two" });
+		const event = sessionPayload({ customer: "cus_legacy", metadataUserId });
 		const stripeFetch = stripeFetchWithoutReversals(() => Response.json({}));
 		expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(500);
 		expect(stripeFetch).not.toHaveBeenCalled();

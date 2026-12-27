@@ -49,15 +49,42 @@ export async function sweepDeletedUserSubscriptions(
 	}
 
 	const prices = configuredPriceIds(env);
+	// Deletion receipts can be acknowledged by an older Worker. Check the
+	// queue independently, including subscriptions absent from Stripe's list.
+	const queued = await env.DB.prepare(
+		"SELECT subscription_id FROM stripe_pending_cancellations ORDER BY random() LIMIT ?"
+	).bind(PAGE_SIZE).all<{ subscription_id: string }>();
+	const pending = new Set(queued.results.map(row => row.subscription_id));
+	const unlisted = new Set(pending);
 	let startingAfter: string | null = null;
 	for (let page = 0; page < MAX_PAGES; page++) {
-		const listed = await listSubscriptionsPage(
-			stripeFetch,
-			secret,
-			startingAfter
-		);
-		if (listed === null) {
-			return result;
+		const listed = await listSubscriptionsPage(stripeFetch, secret, startingAfter)
+			?? { entries: [], hasMore: false };
+		if (unlisted.size) {
+			for (const entry of listed.entries) {
+				if (isRecord(entry) && typeof entry.id === "string") unlisted.delete(entry.id);
+			}
+		}
+		if (!listed.hasMore || page === MAX_PAGES - 1) {
+			for (const id of unlisted) {
+				try {
+					const response = await stripeFetch(
+						`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(id)}`,
+						{ headers: { authorization: `Bearer ${secret}` } }
+					);
+					const entry: unknown = await response.json();
+					if (
+						!response.ok || !isRecord(entry) || entry.id !== id ||
+						typeof entry.status !== "string" || !entry.status
+					) {
+						throw new Error("Unable to confirm subscription status.");
+					}
+					listed.entries.push(entry);
+				} catch (error) {
+					console.error("Pending cancellation lookup failed.", { id, error });
+					result.failed++;
+				}
+			}
 		}
 
 		const candidates: SweepCandidate[] = [];
@@ -76,6 +103,10 @@ export async function sweepDeletedUserSubscriptions(
 				typeof entry.status === "string" &&
 				terminalStatuses.has(entry.status)
 			) {
+				if (pending.has(entry.id)) {
+					await env.DB.prepare("DELETE FROM stripe_pending_cancellations WHERE subscription_id = ?")
+						.bind(entry.id).run();
+				}
 				continue;
 			}
 			const metadata = isRecord(entry.metadata) ? entry.metadata : null;

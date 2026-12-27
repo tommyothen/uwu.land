@@ -12,7 +12,7 @@ export const meta: Route.MetaFunction = () => [
 
 export default function PrivacyPage() {
 	return (
-		<LegalPage title="Privacy Policy" lastUpdated="19 November 2026">
+		<LegalPage title="Privacy Policy" lastUpdated="27 December 2026">
 			<P>
 				uwu.land is a URL shortener, the tiny link post office. This policy
 				explains what data the service collects, why, the lawful bases we rely
@@ -175,9 +175,13 @@ export default function PrivacyPage() {
 				Short links persist until their owner deletes them; anonymous links
 				persist unless removed for abuse. When you close your account, we delete
 				or anonymise the personal data tied to it, including your API keys and
-				billing mappings, keeping only limited records the law requires us to
-				retain (for example for tax) and, for about 30 days, a hashed version of
-				your email address so a closed account cannot be reopened to reset
+				billing mappings. We permanently keep a one-way hash of your Stripe
+				customer ID without your account ID so we can recognise later payments
+				and stop further billing. We keep the subscription ID alongside the
+				deletion event ID until we confirm the subscription has ended.
+				We also keep limited records required by law (for example for tax)
+				and, for about 30 days, a hash of your email address so a closed
+				account cannot be reopened to reset
 				free-tier limits. We also keep the closed account's internal
 				identifier permanently. It contains no email address and no content,
 				and we keep it only so a closed account cannot be recreated or

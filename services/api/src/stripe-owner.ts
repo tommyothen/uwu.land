@@ -33,6 +33,11 @@ export async function claimCustomer(
 	).bind(hash).first<{ user_id: string | null }>();
 	// With no primary mapping, contradictory historical rows require repair.
 	// Never choose the first row or allow metadata to break the tie.
-	if (!row && claim) throw new Error("Ambiguous Stripe customer ownership.");
+	if (!row && (claim || await db.prepare(
+		`SELECT 1 FROM stripe_subscriptions WHERE customer_id = ?1
+		 UNION ALL SELECT 1 FROM stripe_lifetime_purchases WHERE customer_id = ?1 LIMIT 1`
+	).bind(customerId).first())) {
+		throw new Error("Ambiguous Stripe customer ownership.");
+	}
 	return row?.user_id;
 }

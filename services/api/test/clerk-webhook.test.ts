@@ -258,6 +258,36 @@ describe("Clerk user webhook", () => {
 			.toEqual(["https://api.stripe.com/v1/subscriptions/sub_cus_portal"]);
 	});
 
+	it.each(["active", "canceled", "incomplete_expired"])("recovers pending cancellation after an older Worker acknowledges deletion (%s)", async (status) => {
+		await seedSubscription("user_pending", "sub_pending");
+		const stripeFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 503 }));
+		expect((await sendWebhook(userDeletedPayload("user_pending"), {
+			id: "msg_pending", stripeFetch
+		})).status).toBe(500);
+		await env.DB.prepare("UPDATE clerk_webhook_events SET cleanup_pending = 0").run();
+
+		// The subscription need not appear in the default list.
+		const pending = env.DB.prepare("SELECT subscription_id FROM stripe_pending_cancellations");
+		stripeFetch.mockImplementation(async url => String(url).includes("?")
+			? Response.json({ data: [] })
+			: new Response(null, { status: 503 }));
+		await sweepDeletedUserSubscriptions(testEnv, stripeFetch);
+		expect(await pending.first("subscription_id")).toBe("sub_pending");
+
+		stripeFetch.mockClear().mockImplementation(async (url, init) => {
+			if (String(url).includes("?")) return Response.json({ data: [] });
+			if (init?.method === "DELETE") return Response.json({ status: "canceled" });
+			return Response.json({
+				id: "sub_pending", customer: "cus_user_pending", status,
+				items: { data: [{ price: { id: env.STRIPE_PRICE_ID_YEARLY } }] }
+			});
+		});
+		await sweepDeletedUserSubscriptions(testEnv, stripeFetch);
+		expect(await pending.first()).toBeNull();
+		expect(stripeFetch.mock.calls.filter(([, init]) => init?.method === "DELETE"))
+			.toHaveLength(status === "active" ? 1 : 0);
+	});
+
 	it("catches a subscription committed just before erasure and retries a failed cancellation", async () => {
 		await seedSubscription("user_late", "sub_first");
 		const stripeFetch = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}));

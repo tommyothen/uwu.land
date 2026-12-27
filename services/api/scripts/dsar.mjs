@@ -27,6 +27,8 @@ export const CONTEXT = {
 		"Cloudflare keeps short-lived operational logs so we can diagnose faults. These can include IP addresses, roll off within a few days, and cannot be searched by person.",
 	account_closure:
 		"If an account is closed, we keep a permanent internal record of the closed account's identifier so the account cannot be recreated or reopened. It holds no email address and cannot be looked up from an email address, so it does not appear in this export.",
+	billing_after_closure:
+		"We permanently keep a one-way hash of your Stripe customer ID without your account ID so we can recognise later payments and stop further billing. We keep the subscription ID alongside the deletion event ID until we confirm the subscription has ended. We cannot look up these records by email.",
 	policy: "https://uwu.land/privacy",
 	contact: "hello@uwu.land"
 };
