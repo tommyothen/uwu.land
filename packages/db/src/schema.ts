@@ -78,6 +78,26 @@ export const stripeCustomers = sqliteTable(
 	(t) => [uniqueIndex("stripe_customers_customer_unique").on(t.customerId)]
 );
 
+// A customer can be secondary to the one used for the portal. Keep only
+// its digest after erasure so late billing events still have a destination.
+export const stripeCustomerOwners = sqliteTable(
+	"stripe_customer_owners",
+	{
+		customerHash: text("customer_hash").primaryKey(),
+		userId: text("user_id")
+	},
+	(t) => [index("stripe_customer_owners_user_idx").on(t.userId)]
+);
+
+export const stripePendingCancellations = sqliteTable(
+	"stripe_pending_cancellations",
+	{
+		subscriptionId: text("subscription_id").primaryKey(),
+		eventId: text("event_id").notNull()
+	},
+	(t) => [index("stripe_pending_cancellations_event_idx").on(t.eventId)]
+);
+
 export const stripeSubscriptions = sqliteTable(
 	"stripe_subscriptions",
 	{
@@ -102,7 +122,10 @@ export const stripeSubscriptions = sqliteTable(
 			.notNull()
 			.references(() => stripeWebhookEvents.id)
 	},
-	(t) => [index("stripe_subscriptions_user_idx").on(t.userId)]
+	(t) => [
+		index("stripe_subscriptions_user_idx").on(t.userId),
+		index("stripe_subscriptions_customer_idx").on(t.customerId)
+	]
 );
 
 // One-time Lifetime First-Class purchases, written only by the Stripe
@@ -129,6 +152,7 @@ export const stripeLifetimePurchases = sqliteTable(
 			.references(() => stripeWebhookEvents.id)
 	},
 	(t) => [
+		index("stripe_lifetime_purchases_customer_idx").on(t.customerId),
 		index("stripe_lifetime_purchases_user_idx").on(t.userId),
 		index("stripe_lifetime_purchases_payment_intent_idx").on(t.paymentIntentId)
 	]

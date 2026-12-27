@@ -87,13 +87,13 @@ export async function cancelStripeSubscription(
 
 // A shared Stripe customer can also subscribe to products we do not sell.
 // A conflicting customer mapping takes precedence over a stale subscription row.
+export const CANCELLABLE_SUBSCRIPTIONS = `SELECT s.id FROM stripe_subscriptions s
+	LEFT JOIN stripe_customers c ON c.customer_id = s.customer_id
+	WHERE s.user_id = ? AND (c.user_id IS NULL OR c.user_id = s.user_id)
+	AND s.status NOT IN (${TERMINAL_STATUS_SQL}) AND s.price_id IN (?, ?)`;
+
 export function cancellableSubscriptions(env: Env, userId: string) {
-	return env.DB.prepare(
-		`SELECT s.id FROM stripe_subscriptions s
-		 LEFT JOIN stripe_customers c ON c.customer_id = s.customer_id
-		 WHERE s.user_id = ? AND (c.user_id IS NULL OR c.user_id = s.user_id)
-		   AND s.status NOT IN (${TERMINAL_STATUS_SQL}) AND s.price_id IN (?, ?)`
-	)
+	return env.DB.prepare(CANCELLABLE_SUBSCRIPTIONS)
 		.bind(userId, ...configuredPriceIds(env))
 		.all<{ id: string }>();
 }

@@ -17,6 +17,7 @@ import { errorResponse } from "./errors";
 import { DurableObjectFixedWindow } from "./rate-limit";
 import { isRecord, readJson, requireSession } from "./request-utils";
 import { readStripeError } from "./stripe-error";
+import { claimCustomer } from "./stripe-owner";
 import type { Env } from "./worker";
 
 const ACCOUNT_URL = "https://app.uwu.land/dashboard/account";
@@ -273,7 +274,8 @@ export async function findOrCreateCustomer(
 		new URLSearchParams({ "metadata[userId]": userId })
 	);
 	const customerId = customer?.id;
-	if (typeof customerId !== "string" || customerId.length === 0) {
+	if (typeof customerId !== "string" || customerId.length === 0 ||
+		await claimCustomer(db, customerId, userId) !== userId) {
 		return null;
 	}
 	// The deleted_users guard is folded into the insert so it is atomic

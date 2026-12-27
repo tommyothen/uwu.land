@@ -10,7 +10,6 @@ import {
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { applySubscriptionEvent } from "../src/stripe-webhook";
 import type { Env } from "../src/worker";
 import { createApp } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
@@ -489,8 +488,7 @@ describe("Stripe subscription webhook", () => {
 		});
 	});
 
-	it("prefers the tracked subscription owner over the customer mapping", async () => {
-		// Without metadata, retain the existing subscription owner fallback.
+	it("repairs a conflicting subscription from its customer mapping", async () => {
 		await drizzle(env.DB).insert(users).values({ id: "user_first" }).run();
 		await drizzle(env.DB).insert(users).values({ id: "user_second" }).run();
 		await drizzle(env.DB)
@@ -512,7 +510,7 @@ describe("Stripe subscription webhook", () => {
 		const response = await sendWebhook(event);
 
 		expect(response.status).toBe(200);
-		expect((await findSubscription("sub_shared"))?.userId).toBe("user_second");
+		expect((await findSubscription("sub_shared"))?.userId).toBe("user_first");
 	});
 
 	it("cancels a deleted user's metadata-less subscription via the customer mapping", async () => {
@@ -597,48 +595,36 @@ describe("Stripe subscription webhook", () => {
 		).toMatchObject([{ id: "evt_deleted_echo" }]);
 	});
 
-	it("does not resurrect a deleted user when a deletion commits after the fast-path check", async () => {
-		// Simulates the TOCTOU in stripeWebhook: the isDeletedUser fast path
-		// passed, then the deletion committed before applySubscriptionEvent
-		// ran. The guards folded into each write must refuse to recreate the
-		// users, stripe_customers, and stripe_subscriptions rows. Both upsert
-		// variants (live update and deletion echo) are exercised.
-		await drizzle(env.DB)
-			.insert(deletedUsers)
-			.values({ userId: "user_raced", deletedAt: new Date() })
-			.run();
-
-		for (const [eventId, isDeleted] of [
-			["evt_raced_update", false],
-			["evt_raced_delete", true]
-		] as const) {
-			await applySubscriptionEvent(
-				env.DB,
-				testEnv,
-				{
-					eventId,
-					eventTimestamp: 200,
-					subscriptionId: "sub_raced",
-					customerId: "cus_raced",
-					priceId: env.STRIPE_PRICE_ID_MONTHLY,
-					status: isDeleted ? "canceled" : "active",
-					userId: "user_raced"
-				},
-				isDeleted,
-				undefined,
-				"user_raced"
-			);
+	it("retries a portal cancellation after deletion wins the subscription write", async () => {
+		await drizzle(env.DB).insert(stripeCustomers).values({ userId: "user_portal", customerId: "cus_portal" }).run();
+		const event = payload("customer.subscription.created", "active", {
+			customerId: "cus_portal", subscriptionId: "sub_portal"
+		});
+		delete event.data.object.metadata.userId;
+		const stripeFetch = vi.fn<typeof fetch>()
+			.mockResolvedValueOnce(new Response(null, { status: 503 }))
+			.mockResolvedValueOnce(Response.json({}));
+		const batch = env.DB.batch.bind(env.DB);
+		const spy = vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+			await batch([
+				env.DB.prepare("DELETE FROM stripe_customers"),
+				env.DB.prepare("INSERT INTO deleted_users VALUES ('user_portal', 1)")
+			]);
+			return batch(statements);
+		});
+		try {
+			expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(500);
+			expect(await findWebhookEvent(event.id)).toBeUndefined();
+			expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(200);
+			expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(200);
+			expect(stripeFetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+				["https://api.stripe.com/v1/subscriptions/sub_portal", "DELETE"],
+				["https://api.stripe.com/v1/subscriptions/sub_portal", "DELETE"]
+			]);
+			expect(await findSubscription("sub_portal")).toBeUndefined();
+		} finally {
+			spy.mockRestore();
 		}
-
-		expect(await drizzle(env.DB).select().from(users).all()).toEqual([]);
-		expect(await drizzle(env.DB).select().from(stripeCustomers).all()).toEqual([]);
-		expect(
-			await drizzle(env.DB).select().from(stripeSubscriptions).all()
-		).toEqual([]);
-		// The events are still recorded so redelivery stays idempotent.
-		expect(
-			await drizzle(env.DB).select().from(stripeWebhookEvents).all()
-		).toMatchObject([{ id: "evt_raced_update" }, { id: "evt_raced_delete" }]);
 	});
 
 	it("cancels the subscription in Stripe when a deleted user's checkout completes late", async () => {
@@ -760,16 +746,12 @@ describe("Stripe subscription webhook", () => {
 		).toMatchObject([{ id: "evt_echo_no_cancel" }]);
 	});
 
-	it("acknowledges and logs when the backstop has no secret to cancel with", async () => {
+	it("keeps cancellation retryable when the backstop has no secret", async () => {
 		await drizzle(env.DB)
 			.insert(deletedUsers)
 			.values({ userId: "user_erased", deletedAt: new Date() })
 			.run();
 		const stripeFetch = vi.fn<typeof fetch>();
-		const consoleError = vi
-			.spyOn(console, "error")
-			.mockImplementation(() => {});
-
 		const response = await sendInjectedWebhook(
 			payload("customer.subscription.created", "active", {
 				eventId: "evt_backstop_no_secret",
@@ -779,13 +761,9 @@ describe("Stripe subscription webhook", () => {
 			{ stripeFetch, envOverride: { STRIPE_SECRET_KEY: undefined } }
 		);
 
-		expect(response.status).toBe(200);
+		expect(response.status).toBe(500);
 		expect(stripeFetch).not.toHaveBeenCalled();
-		expect(consoleError).toHaveBeenCalled();
-		expect(
-			await drizzle(env.DB).select().from(stripeWebhookEvents).all()
-		).toMatchObject([{ id: "evt_backstop_no_secret" }]);
-		consoleError.mockRestore();
+		expect(await findWebhookEvent("evt_backstop_no_secret")).toBeUndefined();
 	});
 
 	it("still applies subscription events for live users alongside a deleted one", async () => {
@@ -890,39 +868,54 @@ describe("Stripe lifetime checkout webhook", () => {
 		).toMatchObject([{ id: "cs_conflict", userId: "user_actual" }]);
 	});
 
-	it("rolls back a lifetime session whose customer is mapped mid-flight", async () => {
-		await drizzle(env.DB).insert(users).values([{ id: "user_actual" }, { id: "user_wrong" }]).run();
-		await drizzle(env.DB).insert(stripeCustomers).values({ userId: "user_actual", customerId: "cus_race" }).run();
-		// The mapping read misses, as if the mapping landed between it and the batch.
-		const mappingRead = "SELECT user_id FROM stripe_customers WHERE customer_id = ?";
-		const staleDb: D1Database = Object.assign(Object.create(env.DB), {
-			prepare: (query: string) =>
-				env.DB.prepare(query === mappingRead ? `${query} AND 0` : query)
-		});
-		const event = sessionPayload({
-			eventId: "evt_race",
-			metadataUserId: "user_wrong",
-			customer: "cus_race",
-			sessionId: "cs_race"
-		});
-		const stripeFetch = stripeFetchWithoutReversals(() => Response.json({}));
-
-		const raced = await sendInjectedWebhook(event, {
-			stripeFetch,
-			envOverride: { DB: staleDb }
-		});
-		expect(raced.status).toBe(500);
-		expect(await findTier("user_wrong")).toBe("free");
-		expect(await findWebhookEvent("evt_race")).toBeUndefined();
-
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		try {
-			expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(200);
-		} finally {
-			warn.mockRestore();
+	it.each(["lifetime", "subscription", "refund"])("settles a raced %s owner before changing Stripe", async (kind) => {
+		const db = drizzle(env.DB);
+		if (kind === "refund") {
+			await db.insert(deletedUsers).values({ userId: "user_wrong", deletedAt: new Date() }).run();
+		} else {
+			await sendWebhook(payload("customer.subscription.created", "active", {
+				userId: "user_wrong", customerId: "cus_other"
+			}));
 		}
+		await db.insert(stripeCustomers).values({ userId: "user_actual", customerId: "cus_race" }).run();
+		const staleDb: D1Database = Object.assign(Object.create(env.DB), {
+			prepare: (query: string) => env.DB.prepare(
+				query === "SELECT user_id FROM stripe_customers WHERE customer_id = ?" ? `${query} AND 0` : query
+			)
+		});
+		const event = kind === "subscription"
+			? payload("customer.subscription.created", "active", {
+				userId: "user_wrong", customerId: "cus_race", subscriptionId: "sub_race"
+			})
+			: sessionPayload({ metadataUserId: "user_wrong", customer: "cus_race" });
+		const mutations = vi.fn(() => Response.json({}));
+		const stripeFetch = stripeFetchWithoutReversals(mutations);
+		const first = await sendInjectedWebhook(event, { stripeFetch, envOverride: { DB: staleDb } });
+		expect(first.status).toBe(200);
+		expect(await findWebhookEvent(event.id)).toBeDefined();
+		expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(200);
+		expect(mutations).not.toHaveBeenCalled();
 		expect(await findTier("user_actual")).toBe("pro");
-		expect(await findTier("user_wrong")).toBe("free");
+		const row = kind === "subscription" ? await findSubscription("sub_race")
+			: (await db.select().from(stripeLifetimePurchases).all())[0];
+		expect(row?.userId).toBe("user_actual");
+	});
+
+	it("keeps the secondary customer with its owner across a failed upgrade and conflicting delivery", async () => {
+		await sendWebhook(payload("customer.subscription.created", "active"));
+		const event = sessionPayload({ customer: "cus_secondary", metadataUserId: "user_test" });
+		const failure = stripeFetchWithoutReversals(() => new Response(null, { status: 503 }));
+		expect((await sendInjectedWebhook(event, { stripeFetch: failure })).status).toBe(500);
+		expect(await findWebhookEvent(event.id)).toBeUndefined();
+		await sendWebhook(payload("customer.subscription.created", "active", {
+			userId: "user_wrong", customerId: "cus_secondary", subscriptionId: "sub_secondary"
+		}));
+		expect((await findSubscription("sub_secondary"))?.userId).toBe("user_test");
+		const stripeFetch = stripeFetchWithoutReversals(() => Response.json({}));
+		expect((await sendInjectedWebhook(event, { stripeFetch })).status).toBe(200);
+		expect(await findTier("user_wrong")).toBeUndefined();
+		expect(await drizzle(env.DB).select().from(stripeLifetimePurchases).all())
+			.toMatchObject([{ userId: "user_test", customerId: "cus_secondary" }]);
 	});
 
 	it("short-circuits a replayed lifetime event", async () => {
@@ -959,13 +952,16 @@ describe("Stripe lifetime checkout webhook", () => {
 				sessionId: "cs_dup"
 			})
 		);
-		const response = await sendWebhook(
+		await sendWebhook(payload("customer.subscription.created", "active", { userId: "user_dup" }));
+		const stripeFetch = vi.fn<typeof fetch>();
+		const response = await sendInjectedWebhook(
 			sessionPayload({
 				eventId: "evt_life_b",
 				metadataUserId: "user_dup",
 				sessionId: "cs_dup"
-			})
+			}), { stripeFetch }
 		);
+		expect(stripeFetch).not.toHaveBeenCalled();
 
 		expect(response.status).toBe(200);
 		expect(

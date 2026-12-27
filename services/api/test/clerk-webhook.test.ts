@@ -17,6 +17,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deletedOwnerHash } from "../src/clerk-webhook";
 import { emailIdentityHash } from "../src/identity";
 import { hashKey } from "../src/keys";
+import { sweepDeletedUserSubscriptions } from "../src/stripe-sweep";
 import type { Env } from "../src/worker";
 import { createApp } from "../src/worker";
 import { resetD1 } from "./helpers/d1";
@@ -241,6 +242,45 @@ describe("Clerk user webhook", () => {
 				`identity:${emailHash}`
 			).fixedWindowUsage()
 		).toBeNull();
+	});
+
+	it("sweeps only a deleted account's portal subscription after erasure", async () => {
+		await drizzle(env.DB).insert(stripeCustomers).values({ userId: "user_portal", customerId: "cus_portal" }).run();
+		const stripeFetch = vi.fn<typeof fetch>(async () => Response.json({
+			data: ["cus_portal", "cus_unknown"].map(customer => ({
+				id: `sub_${customer}`, customer, status: "active",
+				items: { data: [{ price: { id: env.STRIPE_PRICE_ID_MONTHLY } }] }
+			}))
+		}));
+		expect((await sendWebhook(userDeletedPayload("user_portal"), { stripeFetch })).status).toBe(200);
+		await sweepDeletedUserSubscriptions(testEnv, stripeFetch);
+		expect(stripeFetch.mock.calls.filter(([, init]) => init?.method === "DELETE").map(([url]) => url))
+			.toEqual(["https://api.stripe.com/v1/subscriptions/sub_cus_portal"]);
+	});
+
+	it("catches a subscription committed just before erasure and retries a failed cancellation", async () => {
+		await seedSubscription("user_late", "sub_first");
+		const stripeFetch = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}));
+		const batch = env.DB.batch.bind(env.DB);
+		const spy = vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+			await env.DB.prepare(`INSERT INTO stripe_subscriptions
+				SELECT 'sub_late', customer_id, price_id, user_id, status, event_timestamp, event_id
+				FROM stripe_subscriptions WHERE id = 'sub_first'`).run();
+			return batch(statements);
+		});
+		try {
+			const options = { id: "msg_late", stripeFetch };
+			const deletion = userDeletedPayload("user_late");
+			stripeFetch.mockImplementationOnce(async () => Response.json({}))
+				.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+			expect((await sendWebhook(deletion, options)).status).toBe(500);
+			expect((await sendWebhook(deletion, options)).status).toBe(200);
+			expect(stripeFetch.mock.calls.map(([url]) => String(url).split("/").pop()))
+				.toEqual(["sub_first", "sub_late", "sub_late"]);
+			expect(await drizzle(env.DB).select().from(stripeSubscriptions).all()).toEqual([]);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 
 	it("leaves other Stripe products alone on deletion", async () => {
