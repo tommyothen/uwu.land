@@ -25,6 +25,8 @@ export const CONTEXT = {
 		"Each click event holds three fields: the link slug, the visitor's country, and the hostname of the referring site. They contain no IP address and no user agent, and they are not tied to your account.",
 	server_logs:
 		"Cloudflare keeps short-lived operational logs so we can diagnose faults. These can include IP addresses, roll off within a few days, and cannot be searched by person.",
+	billing_customer_hashes:
+		"The customer hashes in the billing section are one-way hashes of the Stripe customer IDs linked to your account. We use them to match payments to you.",
 	billing_after_closure:
 		"We permanently keep a one-way hash of your Stripe customer ID without your account ID so we can recognise later payments and stop further billing. We keep the subscription ID alongside the deletion event ID until we confirm the subscription has ended. We cannot look up these records by email.",
 	account_closure:
@@ -221,6 +223,14 @@ export function fetchLifetimePurchases(userId, fetchRows = d1Rows) {
 	}));
 }
 
+// Every Stripe customer linked to an open account, including ones missing from
+// stripe_customers. Only the hash is stored, so only the hash can be exported.
+export function fetchCustomerHashes(userId, fetchRows = d1Rows) {
+	return fetchRows(
+		`SELECT customer_hash FROM stripe_customer_owners WHERE user_id = '${userId}' ORDER BY customer_hash`
+	).map((row) => row.customer_hash);
+}
+
 async function buildBilling(userId) {
 	const customers = d1Rows(
 		`SELECT customer_id, created_at FROM stripe_customers WHERE user_id = '${userId}'`
@@ -232,6 +242,7 @@ async function buildBilling(userId) {
 	const billing = {
 		customer_id: customers[0]?.customer_id ?? null,
 		customer_since: formatTimestamp(customers[0]?.created_at),
+		customer_hashes: fetchCustomerHashes(userId),
 		subscriptions,
 		lifetime_purchases: lifetimePurchases
 	};

@@ -189,6 +189,7 @@ export async function stripeWebhook(
 	if (!cancelled && configuredPriceIds(c.env).includes(parsed.priceId) &&
 		!TERMINAL_STATUSES.some((status) => status === parsed.status)) {
 		const secret = c.env.STRIPE_SECRET_KEY;
+		if (!secret) console.error("Cannot cancel a deleted user's subscription without a Stripe key.");
 		if (!secret || await cancelStripeSubscription(
 			options.stripeFetch ?? fetch, secret, parsed.subscriptionId
 		) === "failed") {

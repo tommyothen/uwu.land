@@ -284,7 +284,7 @@ export async function findOrCreateCustomer(
 	// aborts without handing back a session. Accepted residual: a checkout
 	// session ISSUED before deletion can still be completed on Stripe's side;
 	// the stripe webhook blackholes subscription events for deleted users (no
-	// service is granted) and cancelUserSubscriptions covers tracked
+	// service is granted) and cancelPendingSubscriptions covers tracked
 	// subscriptions, so we do not try to expire Stripe sessions here.
 	await db
 		.prepare(
