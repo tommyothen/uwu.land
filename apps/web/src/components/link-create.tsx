@@ -17,8 +17,6 @@ export function LinkCreate({
 	const [slug, setSlug] = useState("");
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [created, setCreated] = useState<CreateLinkResponse | null>(null);
-	const [copied, setCopied] = useState(false);
 
 	async function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -27,7 +25,6 @@ export function LinkCreate({
 		}
 		setPending(true);
 		setError(null);
-		setCreated(null);
 		try {
 			const token = await getToken();
 			if (token === null) {
@@ -41,8 +38,6 @@ export function LinkCreate({
 					: { url: url.trim(), slug: trimmedSlug },
 				token
 			);
-			setCreated(link);
-			setCopied(false);
 			setUrl("");
 			setSlug("");
 			onCreated(link);
@@ -51,11 +46,6 @@ export function LinkCreate({
 		} finally {
 			setPending(false);
 		}
-	}
-
-	async function copy(link: CreateLinkResponse) {
-		await navigator.clipboard.writeText(link.short_url);
-		setCopied(true);
 	}
 
 	return (
@@ -111,22 +101,6 @@ export function LinkCreate({
 			{error !== null && (
 				<p role="alert" className="mt-3 text-sm text-destructive">
 					{error}
-				</p>
-			)}
-			{created !== null && (
-				<p className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-					<span className="text-muted-foreground">Created</span>
-					<span className="font-mono font-medium">
-						{created.short_url.replace(/^https?:\/\//, "")}
-					</span>
-					<Button
-						type="button"
-						onClick={() => copy(created)}
-						variant="secondary"
-						className="text-xs font-medium transition hover:opacity-80"
-					>
-						{copied ? "Copied" : "Copy"}
-					</Button>
 				</p>
 			)}
 		</form>

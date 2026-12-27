@@ -4,11 +4,11 @@ import { DurableObject } from "cloudflare:workers";
 export const CLICK_FLUSH_DELAY_MS = 5 * 60 * 1000;
 const CLICK_FLUSH_RETRY_MS = 60 * 1000;
 
-async function seedClicks(env: Cloudflare.Env, slug: string): Promise<number> {
+async function seedClicks(env: Cloudflare.Env, slug: string): Promise<number | null> {
 	const row = await env.DB.prepare("SELECT clicks FROM links WHERE slug = ?")
 		.bind(slug)
 		.first<{ clicks: number }>();
-	return row?.clicks ?? 0;
+	return row?.clicks ?? null;
 }
 
 /**
@@ -44,10 +44,12 @@ export class ClickCounter extends DurableObject<Cloudflare.Env> {
 	}
 
 	/** The exact total, including hits not yet flushed to D1. Never writes. */
-	async clicks(slug: string): Promise<number> {
+	async clicks(slug: string): Promise<number | null> {
 		return this.ctx.blockConcurrencyWhile(async () => {
 			const base = this.ctx.storage.kv.get<number>("base") ?? (await seedClicks(this.env, slug));
-			return base + (this.ctx.storage.kv.get<number>("hits") ?? 0);
+			// A legacy KV redirect has nowhere to persist a total. Buffered
+			// hits alone would disappear at the next alarm.
+			return base === null ? null : base + (this.ctx.storage.kv.get<number>("hits") ?? 0);
 		});
 	}
 
@@ -65,6 +67,7 @@ export class ClickCounter extends DurableObject<Cloudflare.Env> {
 			if (slug !== undefined) {
 				try {
 					const base = kv.get<number>("base") ?? (await seedClicks(this.env, slug));
+					if (base === null) return this.reset();
 					kv.put("base", base);
 					// Absolute, so a retried flush cannot double count. A missing row
 					// means the link is gone, and the reset below is all that is left.

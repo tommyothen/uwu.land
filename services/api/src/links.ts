@@ -53,6 +53,7 @@ type LinkRow = typeof linksTable.$inferSelect;
 type NewLink = typeof linksTable.$inferInsert;
 
 const summaryColumns = {
+	lifecycleState: linksTable.lifecycleState,
 	slug: linksTable.slug,
 	url: linksTable.url,
 	clicks: linksTable.clicks,
@@ -306,6 +307,7 @@ export async function getLink(
 		return errorResponse(403, "forbidden", "Link belongs to another user.");
 	}
 
+	if (row.lifecycleState === "pending_publish") return publicationPending(slug);
 	return Response.json(linkSummary(row));
 }
 
@@ -443,10 +445,11 @@ export async function linkStats(
 		return errorResponse(404, "not_found", "Link not found.");
 	}
 
-	return Response.json({
-		slug,
-		clicks: await c.env.CLICK_COUNTER.getByName(slug).clicks(slug)
-	});
+	const clicks = await c.env.CLICK_COUNTER.getByName(slug).clicks(slug);
+	if (clicks === null) {
+		return errorResponse(503, "stats_unavailable", "Click counts are unavailable for this link.");
+	}
+	return Response.json({ slug, clicks });
 }
 
 function createLimiter(
@@ -714,6 +717,7 @@ function linkSummary(row: LinkSummaryRow): LinkSummary {
 		clicks: row.clicks,
 		created_at: row.createdAt.toISOString()
 	};
+	if (row.lifecycleState === "pending_publish") summary.publication_pending = true;
 	if (row.externalRef !== null) {
 		summary.external_ref = row.externalRef;
 	}

@@ -82,8 +82,7 @@ function toPostalError(error: unknown): PostalError {
 				retryAfter: retryAfterFrom(error)
 			};
 		}
-		if (error.code === "forbidden") {
-			// The API distinguishes account-only destinations from suspended accounts.
+		if (error.code === "forbidden" || error.code === "ip_blocked" || error.code === "publication_pending") {
 			return { stamp: "RETURN TO SENDER", tone: "red", message: error.message, retryAfter: null };
 		}
 		if (error.code === "keyless_rate_limited") {

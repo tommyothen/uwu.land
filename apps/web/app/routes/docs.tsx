@@ -103,8 +103,9 @@ const ERROR_CODES: readonly [status: string, code: string, when: ReactNode][] = 
 	[
 		"503",
 		"publication_pending",
-		"Publication is still in progress or an anonymous link for this URL is awaiting deletion. Retry the same request shortly."
-	]
+		"Publication is unconfirmed. Check your links before creating another. Anonymous retries count towards your daily limit."
+	],
+	["503", "stats_unavailable", "The link redirects, but its click count is unavailable."]
 ];
 
 function Code({ children }: { children: ReactNode }) {
@@ -222,7 +223,9 @@ export default function DocsPage() {
 					<code>short_url</code> is the canonical link. <code>clicks</code> is an
 					integer. <code>created_at</code> is a UTC ISO 8601 timestamp.{" "}
 					<code>external_ref</code> is omitted entirely when absent, never{" "}
-					<code>null</code>.
+					<code>null</code>. If <code>publication_pending</code> is{" "}
+					<code>true</code> in a list, wait before sharing the link. Published
+					links omit it.
 				</p>
 
 				<H2 id="create-a-link">Create a link</H2>
@@ -319,7 +322,8 @@ console.log(data.short_url);`}</Code>
 				<p className="mt-3 text-sm leading-relaxed text-muted-foreground">
 					Filter with <code>?external_ref=</code>. The filter is not baked into
 					the cursor, so repeat it on every page request.{" "}
-					<code>GET /links/:slug</code> returns a single link object.{" "}
+					<code>GET /links/:slug</code> returns a single link object, or 503{" "}
+					<code>publication_pending</code> until the link is published.{" "}
 					<code>DELETE /links/:slug</code> returns 204 with no body.
 				</p>
 
@@ -335,7 +339,9 @@ console.log(data.short_url);`}</Code>
 
 				<H2 id="stats">Public stats</H2>
 				<p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-					Total clicks for any slug are public and need no authentication.
+					Total clicks are public and need no authentication. A redirect can
+					still work when its count is unavailable. In that case this endpoint
+					returns 503 <code>stats_unavailable</code> instead of a count.
 				</p>
 				<Code>{`GET /api/v1/links/my-link/stats
 

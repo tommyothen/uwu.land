@@ -60,7 +60,6 @@ describe("LinkCreate", () => {
 			short_url: "https://uwu.land/mine",
 			url: "https://example.com"
 		});
-		expect(await screen.findByText("uwu.land/mine")).toBeInTheDocument();
 	});
 
 	it("omits the slug field when left empty", async () => {

@@ -19,8 +19,9 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 	const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
 	const seenPrepend = useRef<LinkSummary | undefined>(undefined);
 
-	// A first page can include a creation that has since been revoked or deleted.
-	const createdDuringLoad = useRef<Set<string> | null>(null);
+	// A cursor can overlap a local creation in the same second. Ignore all
+	// slugs already seen when the request starts, even if deleted before it ends.
+	const skipPageSlugs = useRef<Set<string> | null>(null);
 
 	useEffect(() => {
 		// Wait for Clerk to resolve the session; getToken() returns null before
@@ -33,7 +34,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 		}
 		let cancelled = false;
 		const created = new Set<string>();
-		createdDuringLoad.current = created;
+		skipPageSlugs.current = created;
 		(async () => {
 			try {
 				const token = await getToken();
@@ -58,7 +59,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 				}
 			} finally {
 				if (!cancelled) {
-					createdDuringLoad.current = null;
+					skipPageSlugs.current = null;
 				}
 			}
 		})();
@@ -70,7 +71,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 	useEffect(() => {
 		if (prepend !== undefined && prepend !== seenPrepend.current) {
 			seenPrepend.current = prepend;
-			createdDuringLoad.current?.add(prepend.slug);
+			skipPageSlugs.current?.add(prepend.slug);
 			setLinks((current) =>
 				current === null
 					? [prepend]
@@ -83,6 +84,8 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 		if (cursor === undefined || busy) {
 			return;
 		}
+		const seen = new Set(links?.map(link => link.slug));
+		skipPageSlugs.current = seen;
 		setBusy(true);
 		setError(null);
 		try {
@@ -92,14 +95,18 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 				return;
 			}
 			const page = await listLinks(token, cursor);
-			setLinks((current) => [...(current ?? []), ...page.links]);
+			setLinks((current) => [
+				...(current ?? []),
+				...page.links.filter(link => !seen.has(link.slug))
+			]);
 			setCursor(page.cursor);
 		} catch (err) {
 			setError(friendlyError(err));
 		} finally {
+			skipPageSlugs.current = null;
 			setBusy(false);
 		}
-	}, [cursor, busy, getToken]);
+	}, [cursor, busy, getToken, links]);
 
 	// The row stays until the API confirms, so a live link never looks deleted.
 	const confirmDelete = useCallback(
@@ -170,6 +177,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 					<LinkRow
 						key={link.slug}
 						link={link}
+						created={prepend?.slug === link.slug}
 						copied={copiedSlug === link.slug}
 						confirming={confirming === link.slug}
 						deleting={deleting}
@@ -198,6 +206,7 @@ export function LinkTable({ prepend }: { prepend?: LinkSummary }) {
 
 const LinkRow = memo(function LinkRow({
 	link,
+	created,
 	copied,
 	confirming,
 	deleting,
@@ -206,6 +215,7 @@ const LinkRow = memo(function LinkRow({
 	copyShortUrl,
 }: {
 	link: LinkSummary;
+	created: boolean;
 	copied: boolean;
 	confirming: boolean;
 	deleting: boolean;
@@ -220,12 +230,18 @@ const LinkRow = memo(function LinkRow({
 					<Button
 						type="button"
 						onClick={() => copyShortUrl(link)}
-						title="Copy short link"
+						disabled={link.publication_pending}
+						title={link.publication_pending ? "Publication pending" : "Copy short link"}
 						variant="ghost"
 						className="font-mono text-sm font-medium text-foreground transition hover:text-[color:var(--ring)]"
 					>
 						{link.short_url.replace(/^https?:\/\//, "")}
 					</Button>
+					{link.publication_pending ? (
+						<span className="text-xs text-muted-foreground">Publication pending</span>
+					) : created && !copied && (
+						<span className="text-xs text-muted-foreground" role="status">Created</span>
+					)}
 					{copied && (
 						<span className="text-xs text-muted-foreground">Copied</span>
 					)}

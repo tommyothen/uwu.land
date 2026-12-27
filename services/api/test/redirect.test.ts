@@ -38,6 +38,8 @@ describe("redirects", () => {
 
 	it("still redirects but stops counting after 10 hits per IP per slug a minute", async () => {
 		await env.UWU.put("hammer", "https://example.com/h");
+		await env.DB.prepare("INSERT INTO links (slug, url, source, created_at) VALUES (?, ?, 'web-anon', 0)")
+			.bind("hammer", "https://example.com/h").run();
 		const hit = async (ip: string) => {
 			const ctx = createExecutionContext();
 			const response = await workerFetch(
@@ -61,6 +63,8 @@ describe("redirects", () => {
 
 	it("still counts a redirect when Analytics Engine throws", async () => {
 		await env.UWU.put("offline", "https://example.com/a");
+		await env.DB.prepare("INSERT INTO links (slug, url, source, created_at) VALUES (?, ?, 'web-anon', 0)")
+			.bind("offline", "https://example.com/a").run();
 		const ctx = createExecutionContext();
 		const response = await workerFetch(
 			new Request("https://uwu.land/offline"),

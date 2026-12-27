@@ -18,6 +18,7 @@ export interface CreateLinkResponse {
 }
 
 export interface LinkSummary {
+	publication_pending?: true;
 	slug: string;
 	short_url: string;
 	url: string;
@@ -111,7 +112,8 @@ const ERROR_CODES = [
 	"already_subscribed",
 	"account_deleted",
 	"billing_unavailable",
-	"publication_pending"
+	"publication_pending",
+	"stats_unavailable"
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

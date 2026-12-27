@@ -2,7 +2,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
-import { deleteLink, listLinks } from "@/lib/api";
+import { createLink, deleteLink, listLinks } from "@/lib/api";
+import DashboardLinksPage from "../../app/routes/dashboard/index";
 import { LinkTable } from "./link-table";
 
 const { mockGetToken } = vi.hoisted(() => ({
@@ -17,6 +18,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@/lib/api")>();
 	return {
 		...actual,
+		createLink: vi.fn(),
 		listLinks: vi.fn(),
 		deleteLink: vi.fn()
 	};
@@ -84,6 +86,29 @@ describe("LinkTable", () => {
 		expect(await screen.findByText("uwu.land/bbbbb")).toBeInTheDocument();
 	});
 
+	it("marks pending links and keeps deletion available without offering copy", async () => {
+		listLinksMock.mockResolvedValueOnce({ links: [{ ...rowA, publication_pending: true }] });
+		render(<LinkTable />);
+		expect(await screen.findByText("uwu.land/aaaaa")).toBeDisabled();
+		expect(screen.getByText(/pending/i)).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
+	});
+
+	it("removes the creation acknowledgement with the deleted link", async () => {
+		listLinksMock.mockResolvedValueOnce({ links: [] });
+		vi.mocked(createLink).mockResolvedValueOnce(rowA);
+		deleteLinkMock.mockResolvedValueOnce(undefined);
+		const user = userEvent.setup();
+		render(<DashboardLinksPage />);
+		await user.type(screen.getByLabelText("URL"), rowA.url);
+		await user.click(screen.getByRole("button", { name: "Create" }));
+		expect(await screen.findByText("Created")).toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Delete" }));
+		await user.click(screen.getByRole("button", { name: "Confirm" }));
+		expect(screen.queryByText("uwu.land/aaaaa")).not.toBeInTheDocument();
+		expect(screen.queryByText("Created")).not.toBeInTheDocument();
+	});
+
 	it("renders rows from the API", async () => {
 		listLinksMock.mockResolvedValueOnce({ links: [rowA, rowB] });
 		render(<LinkTable />);
@@ -92,6 +117,23 @@ describe("LinkTable", () => {
 		expect(screen.getByText("uwu.land/bbbbb")).toBeInTheDocument();
 		expect(screen.getByText("discord:123")).toBeInTheDocument();
 		expect(listLinksMock).toHaveBeenCalledWith("tok", undefined);
+	});
+
+	it("merges a new slug and ignores a deleted row on an overlapping page", async () => {
+		listLinksMock.mockResolvedValueOnce({ links: [rowA], cursor: "next" });
+		let resolve!: (page: { links: (typeof rowA)[] }) => void;
+		listLinksMock.mockReturnValueOnce(new Promise((finish) => { resolve = finish; }));
+		deleteLinkMock.mockResolvedValueOnce(undefined);
+		const user = userEvent.setup();
+		const { rerender } = render(<LinkTable />);
+		await user.click(await screen.findByRole("button", { name: "Load more" }));
+		await user.click(screen.getByRole("button", { name: "Delete" }));
+		await user.click(screen.getByRole("button", { name: "Confirm" }));
+		rerender(<LinkTable prepend={rowB} />);
+		resolve({ links: [rowB, rowA] });
+		await waitFor(() => expect(screen.queryByText("Loading…")).not.toBeInTheDocument());
+		expect(screen.getAllByText("uwu.land/bbbbb")).toHaveLength(1);
+		expect(screen.queryByText("uwu.land/aaaaa")).not.toBeInTheDocument();
 	});
 
 	it("loads more with the cursor and appends", async () => {

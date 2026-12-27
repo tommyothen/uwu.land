@@ -10,6 +10,7 @@ import { drizzle } from "drizzle-orm/d1";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { recordBannedAttempt } from "../src/abuse";
 import { hashKey } from "../src/keys";
+import { reconcilePendingLinks } from "../src/link-reconciliation";
 import type { Env } from "../src/worker";
 import { createWorker } from "../src/worker";
 import { observeD1, resetD1 } from "./helpers/d1";
@@ -1003,6 +1004,20 @@ describe("anonymous link creation", () => {
 		} finally {
 			await env.DB.prepare("DROP TRIGGER fail_activation").run();
 		}
+		const read = (suffix = "") => workerFetch(new Request(`https://uwu.land/api/v1/links${suffix}`, {
+			headers: { authorization: `Bearer ${secret}` }
+		}), env, createExecutionContext());
+		const detail = await read("/reserved1");
+		expect(detail.status).toBe(503);
+		await expect(detail.json()).resolves.toMatchObject({ code: "publication_pending" });
+		await expect((await read()).json()).resolves.toMatchObject({
+			links: [{ slug: "reserved1", publication_pending: true }]
+		});
+		await reconcilePendingLinks(env);
+		expect((await read("/reserved1")).status).toBe(200);
+		const page = await (await read()).json<{ links: { slug: string }[] }>();
+		expect(page.links[0]?.slug).toBe("reserved1");
+		expect(page.links[0]).not.toHaveProperty("publication_pending");
 	});
 
 	it("still mints a fresh link for an authenticated create", async () => {
