@@ -1,8 +1,9 @@
-/* Bind ?1 to the JSON array of { "name": ... } entries from each page
-   of a complete UWU key inventory. D1 cannot enumerate KV itself.
-   Tombstoned slugs indicate stale keys and must never be restored. */
+/* For each page of a complete UWU key inventory, extract only slug names:
+   jq -c '[.[].name | select(test("^[a-zA-Z0-9_-]{3,16}$"))]' page.json
+   Replace [] below with that output, keeping the single quotes. Run the
+   resulting file with wrangler d1 execute. Never restore tombstoned keys. */
 WITH inventory AS (
-    SELECT value ->> '$.name' AS slug FROM json_each(?1)
+    SELECT value AS slug FROM json_each('[]')
 )
 SELECT i.slug, t.slug IS NOT NULL AS tombstoned
 FROM inventory i
